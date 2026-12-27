@@ -17,6 +17,8 @@
 #include <stdbool.h>
 #include "intro_assets.h"
 #include "game_assets.h"
+#include "sim.h"
+#include "collision.h"
 #define GAME_W 320
 #define GAME_H 224
 #define PIXELS (GAME_W*GAME_H)
@@ -238,80 +240,101 @@ static void blit_player(struct display_s *d,const uint8_t *pixels,
         }
     }
 }
-static void gameplay(struct display_s *d)
+static void gameplay(struct display_s *d, bool scroll)
 {
   const size_t sprite_bytes=(size_t)T2_PLAYER_W*T2_PLAYER_H;
   const size_t all_sprite_bytes=sprite_bytes*2*T2_PLAYER_FRAME_COUNT;
   uint8_t *background=malloc(PIXELS);
+  struct tilemap *map=scroll ? malloc(sizeof(*map)) : NULL;
   uint8_t *sprite=malloc(all_sprite_bytes);
-  if(!background||!sprite ||
-     lz4_decode(t2_stage_lz4,t2_stage_lz4_size,background,PIXELS)<0 ||
+  if(!background||!sprite || (scroll && !map) ||
+     (!scroll && lz4_decode(t2_stage_lz4,t2_stage_lz4_size,background,PIXELS)<0) ||
      lz4_decode(t2_player_lz4,t2_player_lz4_size,sprite,all_sprite_bytes)<0)
     {
       printf("T2NATIVE V1.5: gameplay asset decode failed\n");
-      free(background);free(sprite);return;
+      free(map);free(background);free(sprite);return;
     }
-  printf("T2NATIVE V1.5: VDP plane background + SAT-reconstructed T-800 sprites loaded\n");
-  printf("T2NATIVE V1.5: a/d move, w jump, f fire, q exit (serial may require Enter)\n");
-  int px=T2_PLAYER_ORIGIN_X,py=T2_PLAYER_ORIGIN_Y;
-  const int ground_y=T2_PLAYER_ORIGIN_Y;
-  int vy=0,bullet_x=-1,bullet_y=0,bullet_dir=1;
-  int facing_left=0;
-  unsigned fire_pose=0;
-  unsigned shots=0;
-  uint64_t tick=monotonic_ns();
-  bool running=true;
-  while(running)
+  const int width=scroll ? MAP_WIDTH : GAME_W;
+  int camera=0, cached=-1, drive=0;
+  unsigned scroll_frames=0;
+  if(scroll)
     {
+      map_init(map);
+      clear_borders(d);
+      printf("Night Dock: %dx224, j/l cruise left/right, k stop, p position\n",width);
+    }
+  else printf("T2NATIVE V1.5: VDP plane background + SAT-reconstructed T-800 sprites loaded\n");
+  printf("T2NATIVE V1.5: a/d move, w jump, f fire, q exit (serial may require Enter)\n");
+  struct sim state=sim_start(T2_PLAYER_ORIGIN_X,scroll ? 13*16-DOCK_FOOT : T2_PLAYER_ORIGIN_Y);
+  unsigned ticks=0,frames=0,late=0;
+  unsigned remainder=0;
+  uint64_t start=monotonic_ns(),next=start,max_work=0;
+  for(;;)
+    {
+      uint64_t begin=monotonic_ns();
       int key;
       while((key=read_key(0))>=0)
         {
-          if(key=='q'||key=='Q'){running=false;break;}
-          if(key=='a'||key=='A'){px-=5;facing_left=1;}
-          if(key=='d'||key=='D'){px+=5;facing_left=0;}
-          if((key=='w'||key=='W')&&py>=ground_y)vy=-10;
-          if((key=='f'||key=='F')&&bullet_x<0)
+          if(key=='q'||key=='Q')goto done;
+          if(scroll)
             {
-              bullet_dir=facing_left?-1:1;
-              bullet_x=px+(facing_left?0:T2_PLAYER_W);
-              bullet_y=py+T2_PLAYER_H/2;
-              shots++;
-              fire_pose=12;
+              if(key=='j')drive=-2;
+              if(key=='l')drive=2;
+              if(key=='k'||key=='a'||key=='d'||key=='A'||key=='D')drive=0;
+              if(drive)state.left=drive<0;
+              if(key=='p')
+                printf("dock x=%d y=%d supported=%d hits=%u landings=%u\n",
+                       state.x,state.y,dock_supported(map,&state),state.hits,state.landings);
+              dock_input(map,&state,key);
+              continue;
+            }
+          sim_input(&state,key,width,T2_PLAYER_W,T2_PLAYER_H);
+        }
+      /* Catch up fixed simulation ticks without redrawing stale frames. */
+      do
+        {
+          if(scroll)
+            {
+              dock_tick(map,&state,drive);
+              camera=camera_follow(camera,state.x+T2_PLAYER_W/2);
+            }
+          else sim_step(&state,width);
+          ticks++;
+          /* Carry sixtieths of a nanosecond independently of ticks. */
+          next+=1000000000u/60;
+          remainder+=1000000000u%60;
+          if(remainder>=60)
+            {
+              remainder-=60;
+              next++;
             }
         }
-      if(!running)break;
-      if(px<0)px=0;
-      if(px>GAME_W-T2_PLAYER_W)px=GAME_W-T2_PLAYER_W;
-      py+=vy;
-      if(py<ground_y)vy++;
-      if(py>=ground_y){py=ground_y;vy=0;}
-      if(bullet_x>=0)
+      while(next<=begin);
+      if(scroll && camera!=cached)
         {
-          bullet_x+=bullet_dir*8;
-          if(bullet_x<0||bullet_x>=GAME_W)bullet_x=-1;
+          map_draw(map,background,camera);
+          cached=camera;
+          scroll_frames++;
         }
       memcpy(d->logical,background,PIXELS);
-      /* SAT-reconstructed T-800 poses: snapshot 700 idle,
-       * snapshots 720/730/740 contain changed upper-body tiles.
-       * Use them only while firing, not as an invented walk cycle.
-       */
-      unsigned pose=0;
-      if(fire_pose)
-        {
-          pose=1u+((12u-fire_pose)/4u)%3u;
-          fire_pose--;
-        }
-      const uint8_t *frame=sprite+pose*2u*sprite_bytes;
-      blit_player(d,frame,frame+sprite_bytes,px,py,facing_left!=0);
-      if(bullet_x>=0)rect(d,bullet_x,bullet_y,5,2,0xfc);
+      const uint8_t *frame=sprite+state.pose*2u*sprite_bytes;
+      blit_player(d,frame,frame+sprite_bytes,state.x-camera,state.y,state.left!=0);
+      if(state.bx>=0)rect(d,state.bx-camera,state.by,5,2,0xfc);
       present(d);
-      tick+=33333333ull; /* 30Hz native game loop */
-      uint64_t now=monotonic_ns();
-      if(now>tick+200000000ull)tick=now;
-      wait_until(tick);
+      uint64_t end=monotonic_ns();
+      if(end-begin>max_work)max_work=end-begin;
+      if(end>next)late++;
+      frames++;
+      wait_until(next);
     }
-  printf("T2NATIVE V1.5: gameplay exited, shots=%u\n",shots);
-  free(background);free(sprite);
+done: ;
+  uint64_t elapsed=monotonic_ns()-start;
+  printf("T2NATIVE sim: ticks=%u frames=%u elapsed_ms=%lu late=%u max_work_us=%lu shots=%u\n",
+         ticks,frames,(unsigned long)(elapsed/1000000ull),
+         late,(unsigned long)(max_work/1000ull),state.shots);
+  if(scroll)printf("world_x=%d camera=%d redraws=%u y=%d hits=%u landings=%u\n",
+                   state.x,camera,scroll_frames,state.y,state.hits,state.landings);
+  free(map);free(background);free(sprite);
 }
 static void title_loop(struct display_s *d)
 {
@@ -322,18 +345,22 @@ static void title_loop(struct display_s *d)
       if(key=='s'||key=='S'||key=='\n'||key=='\r')break;
       if(key=='q'||key=='Q')return;
     }
-  gameplay(d);
+  gameplay(d,false);
 }
 int main(int argc,char **argv)
 {
-  (void)argc;(void)argv;
+  bool scroll=argc>1 && strcmp(argv[1],"scroll")==0;
   struct display_s d={.fd=-1};
-  printf("T2NATIVE V1.5: embedded original intro + authentic first-level gameplay graphics, no Musashi\n");
+  if(!scroll)printf("T2NATIVE V1.5: embedded original intro + authentic first-level gameplay graphics, no Musashi\n");
   if(init_display(&d)<0)goto fail;
-  printf("T2NATIVE V1.5: intro playback speed %u%%\n",(unsigned)T2_INTRO_SPEED_PERCENT);
+  if(!scroll)printf("T2NATIVE V1.5: intro playback speed %u%%\n",(unsigned)T2_INTRO_SPEED_PERCENT);
   d.previous=malloc(PIXELS); /* NULL falls back to full redraw. */
-  if(play_intro(&d)<0)goto fail;
-  title_loop(&d);
+  if(scroll)gameplay(&d,true);
+  else
+    {
+      if(play_intro(&d)<0)goto fail;
+      title_loop(&d);
+    }
   close(d.fd);free(d.previous);free(d.logical);return 0;
 fail:
   if(d.fd>=0)close(d.fd);
