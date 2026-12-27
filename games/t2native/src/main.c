@@ -21,7 +21,11 @@
 #define GAME_H 224
 #define PIXELS (GAME_W*GAME_H)
 
-struct display_s { int fd,w,h,stride; uint8_t *fb,*logical; };
+struct display_s {
+  int fd,w,h,stride;
+  uint8_t *fb,*logical,*previous;
+  bool valid;
+};
 static int init_display(struct display_s *d)
 {
   struct fb_videoinfo_s vi;
@@ -57,8 +61,8 @@ static int init_display(struct display_s *d)
 }
 /* Centered 800x560 viewport (320x224 at 2.5x), with 112px horizontal
  * and 20px vertical black borders on the 1024x600 LTDC framebuffer.
- * Cache one expanded scanline and duplicate it for repeated source lines.
- * 2.5x horizontal expansion is done using 2 source pixels -> 5 output pixels.
+ * Compare aligned groups of 8 pixels (20 output bytes). Assumes this
+ * app owns the same framebuffer throughout playback and gameplay.
  */
 #define VIEW_W 800
 #define VIEW_H 560
@@ -66,28 +70,37 @@ static int init_display(struct display_s *d)
 #define VIEW_Y ((600-VIEW_H)/2)
 static void present(struct display_s *d)
 {
-  uint8_t expanded[VIEW_W];
-  int last=-1;
-  for(int y=0;y<VIEW_H;y++)
+  _Alignas(4) uint8_t expanded[VIEW_W];
+  for(int y=0;y<GAME_H;y++)
     {
-      int sy=(y*GAME_H)/VIEW_H;
-      uint8_t *dst=d->fb+(size_t)(y+VIEW_Y)*d->stride+VIEW_X;
-      if(sy==last)
+      const uint8_t *src=d->logical+y*GAME_W;
+      int lo=0,hi=GAME_W;
+      if(d->previous)
         {
-          memcpy(dst,dst-d->stride,VIEW_W);
-          continue;
+          uint8_t *old=d->previous+y*GAME_W;
+          if(d->valid)
+            {
+              if(!memcmp(src,old,GAME_W))continue;
+              while(lo<hi && !memcmp(src+lo,old+lo,8))lo+=8;
+              while(hi>lo && !memcmp(src+hi-8,old+hi-8,8))hi-=8;
+            }
+          memcpy(old+lo,src+lo,hi-lo);
         }
-      const uint8_t *src=d->logical+(size_t)sy*GAME_W;
-      for(int x=0;x<GAME_W;x+=2)
+      for(int x=lo;x<hi;x+=2)
         {
-          int o=(x/2)*5;
-          expanded[o]=src[x];expanded[o+1]=src[x];
-          expanded[o+2]=src[x];
-          expanded[o+3]=src[x+1];expanded[o+4]=src[x+1];
+          int o=(x-lo)/2*5;
+          expanded[o]=expanded[o+1]=expanded[o+2]=src[x];
+          expanded[o+3]=expanded[o+4]=src[x+1];
         }
-      memcpy(dst,expanded,VIEW_W);
-      last=sy;
+      /* Even rows repeat three times, odd rows twice. Never read LTDC RAM. */
+      int dy=VIEW_Y+(y*5+1)/2;
+      size_t len=(hi-lo)/2*5;
+      uint8_t *dst=d->fb+(size_t)dy*d->stride+VIEW_X+lo/2*5;
+      memcpy(dst,expanded,len);
+      memcpy(dst+d->stride,expanded,len);
+      if(!(y&1))memcpy(dst+2*d->stride,expanded,len);
     }
+  d->valid=d->previous!=NULL;
 }
 static void clear_borders(struct display_s *d)
 {
@@ -150,11 +163,6 @@ static void wait_until(uint64_t deadline)
       struct timespec ts={(time_t)(remain/1000000000ull),(long)(remain%1000000000ull)};
       if(nanosleep(&ts,NULL)<0 && errno!=EINTR)break;
     }
-}
-static void delay_frames(unsigned frames)
-{
-  struct timespec ts={(time_t)(frames/60u),(long)((frames%60u)*16666667ull)};
-  nanosleep(&ts,NULL);
 }
 static int play_intro(struct display_s *d)
 {
@@ -323,10 +331,11 @@ int main(int argc,char **argv)
   printf("T2NATIVE V1.5: embedded original intro + authentic first-level gameplay graphics, no Musashi\n");
   if(init_display(&d)<0)goto fail;
   printf("T2NATIVE V1.5: intro playback speed %u%%\n",(unsigned)T2_INTRO_SPEED_PERCENT);
+  d.previous=malloc(PIXELS); /* NULL falls back to full redraw. */
   if(play_intro(&d)<0)goto fail;
   title_loop(&d);
-  close(d.fd);free(d.logical);return 0;
+  close(d.fd);free(d.previous);free(d.logical);return 0;
 fail:
   if(d.fd>=0)close(d.fd);
-  free(d.logical);return 1;
+  free(d.previous);free(d.logical);return 1;
 }
