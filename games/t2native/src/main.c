@@ -1,6 +1,6 @@
 /* T2NATIVE V1.5: ROM-authentic captured intro, native Cortex-M7 playback.
  * Capture was performed OFFLINE using the original ROM and Musashi/VDP.
- * No ROM, Musashi, or 68000 emulation is needed at runtime.
+ * Intro playback needs no ROM. Native level diagnostics read /mnt/t2.gen.
  */
 #include <nuttx/config.h>
 #include <nuttx/video/fb.h>
@@ -19,6 +19,13 @@
 #include "game_assets.h"
 #include "sim.h"
 #include "collision.h"
+#include "rom_check.h"
+#include "behavior_check.h"
+#include "move_check.h"
+#include "terrain.h"
+#include "world.h"
+#include "play.h"
+#include <nuttx/crc32.h>
 #define GAME_W 320
 #define GAME_H 224
 #define PIXELS (GAME_W*GAME_H)
@@ -347,8 +354,381 @@ static void title_loop(struct display_s *d)
     }
   gameplay(d,false);
 }
+/* Read one complete ROM window, including short reads. */
+static int level_read(int fd,off_t pos,uint8_t *buf,size_t size)
+{
+  if(lseek(fd,pos,SEEK_SET)!=pos)return 0;
+  while(size)
+    {
+      ssize_t n=read(fd,buf,size);
+      if(n<0 && errno==EINTR)continue;
+      if(n<=0)return 0;
+      buf+=n;size-=(size_t)n;
+    }
+  return 1;
+}
+
+/* Optional ASCII USB keyboard plus the NSH input stream. */
+static int play_loop(struct display_s *d,struct play_state *g,int kbd)
+{
+  struct play_clock clk={.next=monotonic_ns()};
+  uint64_t start=clk.next;
+  unsigned ticks=0,frames=0,resync=0;
+  if(!start)return 1;
+  for(;;)
+    {
+      wait_until(clk.next);
+      uint64_t now=monotonic_ns();
+      if(!now)return 1;
+      if(now<clk.next)continue;
+      for(unsigned i=0;i<32;i++)
+        {
+          int key=read_key(0);
+          if(key<0)break;
+          if(play_key(g,key))goto done;
+        }
+      if(kbd>=0)
+        {
+          uint8_t keys[32];
+          ssize_t n=read(kbd,keys,sizeof keys);
+          for(ssize_t i=0;i<n;i++)if(play_key(g,keys[i]))goto done;
+        }
+      if(g->stop){clk.next=now;play_advance(&clk);continue;}
+      unsigned steps=0;
+      do
+        {
+          g->stop=play_step(g);
+          play_advance(&clk);
+          if(g->stop)
+            {
+              printf("play: stopped at %05x, R restart / Q exit\n",g->stop);
+              break;
+            }
+          ticks++;steps++;
+        }
+      while(clk.next<=now && steps<4);
+      if(g->stop)continue;
+      if(clk.next<=now){clk.next=now;play_advance(&clk);resync++;}
+      if(!play_draw(g,d->logical)){printf("play: render error\n");return 1;}
+      present(d);frames++;
+    }
+done:
+  printf("play: ticks=%u frames=%u elapsed_ms=%lu resync=%u\n",ticks,frames,
+         (unsigned long)((monotonic_ns()-start)/1000000ull),resync);
+  return 0;
+}
+
+static int play_command(void)
+{
+  struct display_s d={.fd=-1};
+  int fd=open("/mnt/t2.gen",O_RDONLY),kbd=-1,ret=1;
+  if(fd<0){perror("/mnt/t2.gen");return 1;}
+  uint8_t *rom=malloc(1048576);
+  struct play_state *g=malloc(sizeof *g);
+  if(!rom || !g){printf("play: not enough RAM\n");goto cleanup;}
+  if(lseek(fd,0,SEEK_END)!=1048576 || !level_read(fd,0,rom,1048576) ||
+     crc32_ieee(rom,1048576)!=0x2f75e896u)
+    {printf("play: expected 1 MiB T2 ROM CRC32 2F75E896\n");goto cleanup;}
+  close(fd);fd=-1;
+  if(!play_init(g,rom)){printf("play: asset load failed\n");goto cleanup;}
+  if(init_display(&d)<0)goto cleanup;
+  d.previous=malloc(PIXELS);
+  clear_borders(&d);
+#ifdef FBIOPUT_CMAP
+  struct fb_cmap_s cmap={0};
+  cmap.first=0;cmap.len=256;
+  cmap.red=g->tiles.red;cmap.green=g->tiles.green;cmap.blue=g->tiles.blue;
+  if(ioctl(d.fd,FBIOPUT_CMAP,(unsigned long)(uintptr_t)&cmap)<0)
+    {perror("play palette");goto cleanup;}
+#endif
+  kbd=open("/dev/kbda",O_RDONLY|O_NONBLOCK);
+  printf("T2 native play: A/D left/right, S stop, W/V up/down, Z/X/C pad A/B/C, R restart, Q exit\n");
+  ret=play_loop(&d,g,kbd);
+cleanup:
+  if(kbd>=0)close(kbd);
+  if(fd>=0)close(fd);
+  if(d.fd>=0)close(d.fd);
+  free(d.logical);free(d.previous);free(g);free(rom);
+  return ret;
+}
+
+static int level_load(struct level_map *m,uint64_t *decode_ns)
+{
+  int fd=open("/mnt/t2.gen",O_RDONLY);
+  if(fd<0){perror("/mnt/t2.gen");return 0;}
+  int ok=level_read(fd,MAP_INDEX,m->index,sizeof m->index) &&
+         level_read(fd,MAP_PACKED,m->packed,sizeof m->packed);
+  close(fd);
+  if(!ok || crc32_ieee(m->index,sizeof m->index)!=0x5e37d211u ||
+     crc32_ieee(m->packed,sizeof m->packed)!=0xb2403966u)
+    {printf("tilemap: incomplete or wrong level bank\n");return 0;}
+  uint64_t start=monotonic_ns();
+  for(unsigned i=0;i<24;i++)
+    if(!level_block(m,i)){printf("tilemap: invalid block %u\n",i);return 0;}
+  *decode_ns=monotonic_ns()-start;
+  return 1;
+}
+
+static int level_check(void)
+{
+  struct level_map *m=malloc(sizeof *m);
+  if(!m){printf("tilemap: allocation failed\n");return 1;}
+  uint64_t elapsed;
+  if(!level_load(m,&elapsed)){free(m);return 1;}
+  uint32_t sig=2166136261u;
+  for(unsigned i=0;i<24;i++)
+    for(unsigned j=0;j<512;j++)sig=t2_mix(sig,m->blocks[i][j]);
+  unsigned pairs=0;
+  for(unsigned area=0;area<5;area++)
+    {
+      printf("area %u blocks:",area);
+      for(unsigned page=0;page<m->index[area*12+9];page++)
+        {
+          const uint8_t *a=level_page(m,area,page,0),*b=level_page(m,area,page,1);
+          if(!a || !b){free(m);printf(" invalid page\n");return 1;}
+          printf(" %u/%u",(unsigned)((uintptr_t)a-(uintptr_t)m->blocks)/512,
+                 (unsigned)((uintptr_t)b-(uintptr_t)m->blocks)/512);
+          pairs++;
+        }
+      printf("\n");
+    }
+  int ok=pairs==11 && sig==0x325770ddu;
+  printf("tilemap: %u bytes %u pages x 2 layers decode=%lu us %08lx %s\n",
+         (unsigned)sizeof m->blocks,pairs,(unsigned long)(elapsed/1000),
+         (unsigned long)sig,ok?"PASS":"FAIL");
+  free(m);return !ok;
+}
+
+static int world_check(const uint8_t *map,const uint8_t *bank)
+{
+  uint32_t sig=2166136261u;
+  unsigned transfers=0;
+  struct world w;
+  struct player p;
+  for(unsigned test=0;test<20;test++)
+    {
+      memset(&w,0,sizeof w);
+      unsigned page=world_pages[test%10],token=world_tokens[test%10];
+      p=player_seed();p.obj[3]=page;p.obj[5]=85;p.obj[8]=170;
+      for(unsigned tick=0;tick<42;tick++)
+        {
+          if(!tick || tick==(test<10?1:24))
+            {
+              int result=world_enter(&w,&p,map,bank,page,token);
+              if(result<0)return 1;
+              transfers+=result;
+            }
+          world_tick(&w,map);
+          sig=t2_mix(sig,w.count);
+          for(unsigned j=0;j<10;j++)sig=t2_mix(sig,w.flags[j]);
+          for(unsigned j=0;j<w.count;j++)
+            for(unsigned k=0;k<13;k++)sig=t2_mix(sig,w.anim[j][k]);
+          for(unsigned j=0;j<56;j++)sig=t2_mix(sig,p.obj[j]);
+        }
+    }
+  memset(&w,0,sizeof w);
+  p=player_seed();p.obj[6]=230;p.obj[22]&=~16;
+  for(int n=0;n<2;n++)
+    {
+      struct move_context c;
+      if(!terrain_query(&p,&c))return 1;
+      behavior_velocity(p.obj,0xfe00,0);
+      if(player_move(&p,&c)!=MOVE_LINK ||
+         world_enter(&w,&p,map,bank,p.obj[3],c.link)!=n)return 1;
+      printf("link=%02x page=%u x=%u y=%u active=%u\n",c.link,p.obj[3],p.obj[6],p.obj[9],w.count);
+      world_tick(&w,map);
+    }
+  int pass=sig==0x0a9fc0fdu && transfers==14 && p.obj[3]==10 &&
+           p.obj[6]==0xe6 && p.obj[9]==0xef;
+  printf("world: 840 ticks %u transfers %08lx %s\n",transfers,(unsigned long)sig,pass?"PASS":"FAIL");
+  return !pass;
+}
+
+static int player_command(const char *keys,int dispatch)
+{
+  const char *path="/mnt/t2.gen";
+  int fd=open(path,O_RDONLY);
+  if(fd<0){perror(path);return 1;}
+  uint8_t *bank=malloc(PLAYER_BYTES+(dispatch>=2?WORLD_BYTES:0));
+  int ret=1;
+  if(!bank){printf("player: not enough RAM\n");goto cleanup;}
+  if(lseek(fd,0x30000,SEEK_SET)!=0x30000){perror("player seek");goto cleanup;}
+  size_t used=0;
+  while(used<PLAYER_BYTES)
+    {
+      ssize_t n=read(fd,bank+used,PLAYER_BYTES-used);
+      if(n<0 && errno==EINTR)continue;
+      if(n<=0){printf("player: incomplete table bank\n");goto cleanup;}
+      used+=(size_t)n;
+    }
+  if(crc32_ieee(bank,used)!=0x638047b9u)
+    {
+      printf("player: wrong table bank (expected T2 2F75E896)\n");
+      goto cleanup;
+    }
+  struct world world={0};
+  uint8_t *map=bank+PLAYER_BYTES;
+  if(dispatch>=2)
+    {
+      if(lseek(fd,WORLD_BASE,SEEK_SET)!=WORLD_BASE){perror("world seek");goto cleanup;}
+      used=0;
+      while(used<WORLD_BYTES)
+        {
+          ssize_t n=read(fd,map+used,WORLD_BYTES-used);
+          if(n<0 && errno==EINTR)continue;
+          if(n<=0){printf("world: incomplete map\n");goto cleanup;}
+          used+=(size_t)n;
+        }
+      if(crc32_ieee(map,used)!=0xa64cbc4fu)
+        {printf("world: wrong level data\n");goto cleanup;}
+      if(dispatch==3){ret=world_check(map,bank);goto cleanup;}
+    }
+  struct player p=player_seed();
+  struct player_script script={0};
+  struct attack_batch attacks={0};
+  struct behavior_env env={0};
+  uint32_t sig=2166136261u;
+  unsigned entered=0,immediate=0;
+  for(unsigned n=0;keys ? keys[n]!=0 : n<512;n++)
+    {
+      uint8_t pad=player_input(n);
+      if(keys)
+        {
+          const char *buttons="udlrabc";
+          const char *k=strchr(buttons,keys[n]);
+          if(dispatch==2 && keys[n]=='!')script_signal71(&script);
+          else if(dispatch==2 && keys[n]=='*')
+            {
+              /* Diagnostic: submit one in-range $3EEB1 attack. */
+              if(!world_queue_attack(&attacks,0x20,0,0))goto cleanup;
+            }
+          else if(!k && keys[n]!='.')
+            {printf("player: u d l r a b c or . for idle\n");goto cleanup;}
+          pad=k ? (1u<<(k-buttons)) : 0;
+        }
+      struct move_context contact={0};
+      int rc;
+      if(dispatch==2)
+        {
+          unsigned stop=player_script_tick(&p,&script,bank,t2_pad(pad),&contact,&rc);
+          if(stop || !p.obj[0])
+            {
+              printf("move: stopped at %05x tick %u\n",stop?stop:0xfd18,n);
+              goto cleanup;
+            }
+          p.prev=p.cmd;
+        }
+      else rc=player_tick(&p,bank,t2_pad(pad));
+      if(rc<0){printf("player: invalid transition at %u\n",n);goto cleanup;}
+      if(dispatch)
+        {
+          /* Trace only: object scripts are not executed. */
+          if(rc==2)
+            {
+              printf("%c script re-entry at F1E0; trace stopped\n",keys[n]);
+              ret=0;goto cleanup;
+            }
+          unsigned slot=p.obj[21];
+          env.directions=(uint8_t)t2_pad(pad);
+          unsigned next=player_dispatch(&p,&env);
+          if(next==BEHAVIOR_INVALID)
+            {printf("dispatch: invalid player slot %u\n",slot);goto cleanup;}
+          if(dispatch==2)
+            {
+              printf("raw=%02x gap=%u floor=%02x link=%02x ",contact.surface,
+                     contact.layer,p.terrain,contact.link);
+              unsigned page=p.obj[3];
+              if(next==BEHAVIOR_AIR)next=player_descend(&p,&env,&contact,bank);
+              if(next==BEHAVIOR_MOVE)next=player_move(&p,&contact);
+              if(next==MOVE_LINK)
+                {
+                  int rc_link=world_enter(&world,&p,map,bank,page,contact.link);
+                  if(rc_link<0){printf("invalid world link\n");goto cleanup;}
+                  printf("%s ",rc_link?"transfer":"waiting");
+                  next=0;
+                }
+              world_attacks(&attacks,&p,&script,t2_pad(pad));
+              world_tick(&world,map);
+              printf("hp=%u ",p.obj[27]);
+              printf("%c h=%u page=%u x=%04x y=%04x vx=%04x vy=%04x next=%05x\n",
+                     keys[n],slot,p.obj[3],pl_le(p.obj+5),pl_le(p.obj+8),
+                     pl_le(p.obj+11),pl_le(p.obj+13),next);
+              if(next || !p.obj[0])
+                {printf("movement trace stopped\n");ret=next==MOVE_BAD_PAGE;goto cleanup;}
+              continue;
+            }
+          printf("%c h=%u pc=%05x vx=%04x vy=%04x next=%05x\n",
+                 keys[n],slot,behavior_target(slot),pl_le(p.obj+11),pl_le(p.obj+13),next);
+          continue;
+        }
+      entered+=rc>0;immediate+=rc==2;
+      sig=t2_mix(sig,p.event);sig=t2_mix(sig,p.cmd);sig=t2_mix(sig,p.latch);
+      for(unsigned j=0;j<sizeof p.obj;j++)sig=t2_mix(sig,p.obj[j]);
+      if(keys)printf("%c event=%02x state=%04x row=%u timer=%u handler=%u%s\n",
+                     keys[n],p.event,pl_le(p.obj+15),p.obj[20],p.obj[18],p.obj[21],
+                     rc==2 ? " script" : "");
+    }
+  if(dispatch){ret=0;goto cleanup;}
+  ret=!keys && sig!=0x55de08eeu;
+  printf("player: entries=%u immediate=%u signature=%08lx %s\n",
+         entered,immediate,(unsigned long)sig,keys ? "trace" : ret ? "FAIL" : "PASS");
+cleanup:
+  close(fd);free(bank);return ret;
+}
 int main(int argc,char **argv)
 {
+  if(argc>1 && strcmp(argv[1],"play")==0)return play_command();
+  if(argc>1 && strcmp(argv[1],"player")==0)
+    return player_command(argc>2 ? argv[2] : NULL,0);
+  if(argc>1 && strcmp(argv[1],"tilemap")==0)return level_check();
+  if(argc>1 && strcmp(argv[1],"world")==0)return player_command(NULL,3);
+  if(argc>1 && strcmp(argv[1],"terrain")==0)
+    {
+      uint32_t sig=2166136261u;
+      unsigned hits=0;
+      for(unsigned i=0;i<TERRAIN_CASES;i++)
+        {
+          struct player p=terrain_case(i);
+          struct move_context c;
+          int ok=terrain_query(&p,&c);
+          sig=t2_mix(sig,ok);
+          if(!ok)continue;
+          hits++;
+          sig=t2_mix(sig,((uint32_t)c.surface<<24)|(c.layer<<16)|(p.terrain<<8)|c.link);
+        }
+      int pass=sig==0x59dff84fu;
+      printf("terrain: %u hits %u boundaries %08lx %s\n",hits,TERRAIN_CASES-hits,
+             (unsigned long)sig,pass ? "PASS" : "FAIL");
+      return pass ? 0 : 1;
+    }
+  if(argc>1 && strcmp(argv[1],"move")==0)
+    {
+      if(argc>2)
+        {
+          printf("Movement trace: level 1 terrain, 8.8 hex coordinates, ! signals $71, * tests a hit\n");
+          return player_command(argv[2],2);
+        }
+      uint32_t sig=move_check();
+      int pass=sig==0x44a54620u;
+      printf("movement: %u cases %08lx %s\n",MOVE_CASES,(unsigned long)sig,pass ? "PASS" : "FAIL");
+      return pass ? 0 : 1;
+    }
+  if(argc>1 && strcmp(argv[1],"dispatch")==0)
+    {
+      if(argc>2)return player_command(argv[2],1);
+      uint32_t sig=behavior_check();
+      int pass=sig==0xa15ad4e4u;
+      printf("dispatch: 73 routes x 256 cases %08lx %s\n",
+             (unsigned long)sig,pass ? "PASS" : "FAIL");
+      return pass ? 0 : 1;
+    }
+  if(argc>1 && strcmp(argv[1],"romcheck")==0)
+    {
+      uint32_t sig=t2_rom_check();
+      int pass=sig==0xfaa51b45u;
+      printf("T2 native logic: %08lx %s\n",(unsigned long)sig,pass ? "PASS" : "FAIL");
+      return pass ? 0 : 1;
+    }
   bool scroll=argc>1 && strcmp(argv[1],"scroll")==0;
   struct display_s d={.fd=-1};
   if(!scroll)printf("T2NATIVE V1.5: embedded original intro + authentic first-level gameplay graphics, no Musashi\n");
