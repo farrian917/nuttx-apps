@@ -25,6 +25,9 @@
 #include "t2gen_vdp.h"
 #include "t2gen_render.h"
 #include "t2gen_scale.h"
+#include "genesis_launch.h"
+#define T2_WIDTH (genesis_active->small ? 800u : 1024u)
+#define T2_HEIGHT (genesis_active->small ? 480u : 600u)
 static unsigned g_panel_w, g_panel_h;
 #define SRC_H 224u
 /* V0.43: native-sized L8 output, centered without CPU scaling. */
@@ -1216,12 +1219,12 @@ static int full_show(unsigned width,void (*ready)(void *),void *arg)
   if (T2_LCD(0x24)&3) ++stalls;
   if (wait_reload()<0) return -ETIMEDOUT;
   uint32_t *dst=T2_LCD(0xac)==original_page ? spare : (uint32_t *)g_pi.fbmem;
-  static uint32_t band[8*T2_WORDS] __attribute__((aligned(32)));
+  static uint32_t band[8*1024/4] __attribute__((aligned(32)));
   uint8_t *view=(uint8_t *)dst + (g_panel_h-T2_HEIGHT)/2*g_panel_w +
                 (g_panel_w-T2_WIDTH)/2;
   for (unsigned y=0;y<T2_HEIGHT;y+=8)
     {
-      t2_band(band,g_dma_lines,width,y,8);
+      t2_band(band,g_dma_lines,width,y,8,T2_WIDTH,T2_HEIGHT);
 #if defined(CONFIG_ARMV7M_DCACHE) && !defined(CONFIG_ARMV7M_DCACHE_WRITETHROUGH)
       up_clean_dcache((uintptr_t)band,(uintptr_t)band+sizeof(band));
 #endif

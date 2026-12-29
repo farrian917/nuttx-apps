@@ -34,6 +34,10 @@
 
 #include <nuttx/usb/usbhost.h>
 
+#ifndef CONFIG_INPUT_KEYBOARD_BYTESTREAM
+#  include <nuttx/input/keyboard.h>
+#endif
+
 #ifdef CONFIG_EXAMPLES_HIDKBD_ENCODED
 #  include <ctype.h>
 
@@ -143,7 +147,12 @@ static void hidkbd_decode(FAR char *buffer, ssize_t nbytes)
 
 int main(int argc, FAR char *argv[])
 {
+#ifdef CONFIG_INPUT_KEYBOARD_BYTESTREAM
   char buffer[256];
+#else
+  struct keyboard_event_s event;
+  FAR const char *label;
+#endif
   ssize_t nbytes;
   int fd;
 
@@ -177,9 +186,10 @@ int main(int argc, FAR char *argv[])
 
       do
         {
+#ifdef CONFIG_INPUT_KEYBOARD_BYTESTREAM
           /* Read a buffer of data */
 
-          nbytes = read(fd, buffer, 256);
+          nbytes = read(fd, buffer, sizeof(buffer));
           if (nbytes > 0)
             {
               /* On success, echo the buffer to stdout */
@@ -190,6 +200,40 @@ int main(int argc, FAR char *argv[])
               write(1, buffer, nbytes);
 #endif
             }
+#else
+          nbytes = read(fd, &event, sizeof(event));
+          if (nbytes != sizeof(event))
+            {
+              break;
+            }
+
+          switch (event.type)
+            {
+              case KEYBOARD_PRESS:
+                label = "Press";
+                break;
+              case KEYBOARD_RELEASE:
+                label = "Release";
+                break;
+              case KEYBOARD_SPECPRESS:
+                label = "Special press";
+                break;
+              case KEYBOARD_SPECREL:
+                label = "Special release";
+                break;
+              default:
+                label = "Unknown";
+                break;
+            }
+
+          printf("%s: 0x%02lx\n", label, (unsigned long)event.code);
+          fflush(stdout);
+          if (event.type == KEYBOARD_PRESS && event.code == 27)
+            {
+              close(fd);
+              return 0;
+            }
+#endif
         }
       while (nbytes > 0);
 

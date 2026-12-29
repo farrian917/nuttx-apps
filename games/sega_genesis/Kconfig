@@ -1,0 +1,12 @@
+menuconfig GAMES_SEGA_GENESIS
+	bool "Sega Genesis"
+	depends on BUILD_FLAT && STM32_LTDC && STM32_DMA2D
+	help
+		Enable Sega Genesis games using one shared Musashi 68000 core.
+
+if GAMES_SEGA_GENESIS
+
+source "$APPSDIR/games/sega_genesis/t2gen/Kconfig"
+source "$APPSDIR/games/sega_genesis/dune2/Kconfig"
+
+endif # GAMES_SEGA_GENESIS

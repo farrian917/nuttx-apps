@@ -10,7 +10,7 @@ static unsigned value;
 static unsigned reads;
 unsigned m68k_read_memory_8(unsigned a)
 {
-  if (a == 0xff03b1 || a == 0xff0223) { reads++; return value; }
+  if (a == 0xff03b1 || a == 0xff0223 || a==0xffe007 || a==0xffe2ab) { reads++; return value; }
   return a < sizeof rom ? rom[a] : 0;
 }
 unsigned m68k_read_memory_16(unsigned a)
@@ -32,7 +32,7 @@ static void run(unsigned pc,int budget,int fast,unsigned *state)
   m68k_set_reg(M68K_REG_D0,0);
   m68k_set_reg(M68K_REG_D1,0);
   reads=0;
-  state[0]=fast ? t2_execute_slice(budget,7) : m68k_execute(budget);
+  state[0]=fast ? t2_execute_slice(budget,31) : m68k_execute(budget);
   for (int r=M68K_REG_D0;r<=M68K_REG_SR;r++)
     state[r+1]=m68k_get_reg(NULL,r);
   state[M68K_REG_SR+2]=m68k_get_reg(NULL,M68K_REG_IR);
@@ -40,17 +40,19 @@ static void run(unsigned pc,int budget,int fast,unsigned *state)
 
 int main(void)
 {
-  const unsigned pc[]={0xa12e,0x6120,0xa0e4};
+  const unsigned pc[]={0xa12e,0x6120,0xa0e4,0xfda,0xfee};
   const unsigned char code[][8]={{0xb2,0x79,0,255,3,176,103,248},
-    {0xb0,0x79,0,255,3,176,103,248},{0x4a,0x79,0,255,2,34,102,248}};
+    {0xb0,0x79,0,255,3,176,103,248},{0x4a,0x79,0,255,2,34,102,248},
+    {0xb0,0x78,0xe0,6,0x67,0xfa},{0xb0,0x78,0xe2,0xaa,0x66,0xfa}};
   m68k_init();
   m68k_set_cpu_type(M68K_CPU_TYPE_68000);
   m68k_pulse_reset();
   m68k_execute(1); /* Consume reset cycles before testing instruction budgets. */
-  for (unsigned i=0;i<3;i++)
+  for (unsigned i=0;i<5;i++)
     {
       memcpy(rom+pc[i],code[i],8);
-      rom[pc[i]+8]=0x60; rom[pc[i]+9]=0xfe; /* BRA.S to self on exit */
+      unsigned end=pc[i]+(i<3?8:6);
+      rom[end]=0x60; rom[end+1]=0xfe; /* BRA.S to self on exit */
       assert(t2_wait_valid(rom,sizeof rom,i));
       for (value=0;value<=1;value++)
         for (int n=1;n<=512;n++)

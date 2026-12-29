@@ -34,6 +34,8 @@ endchoice
 
 choice
 	prompt "Input device"
+	default GAMES_T2GEN_INPUT_KEYBOARD if USBHOST_HIDKBD && !HIDKBD_RAWSCANCODES && !INPUT_KEYBOARD_BYTESTREAM
+	default GAMES_T2GEN_INPUT_XBOX if USBHOST_XBOXCONTROLLER
 	default GAMES_T2GEN_INPUT_NSH
 
 config GAMES_T2GEN_INPUT_NSH
@@ -43,7 +45,16 @@ config GAMES_T2GEN_INPUT_XBOX
 	bool "Xbox gamepad"
 	depends on USBHOST_XBOXCONTROLLER
 	help
-		Use /dev/xboxa. If unavailable at launch, use the NSH console.
+		Use /dev/xboxkbda (NXDoom events), then /dev/xboxa (raw).
+		Fall back to the NSH console if neither device opens.
+
+config GAMES_T2GEN_INPUT_KEYBOARD
+	bool "USB keyboard"
+	depends on USBHOST_HIDKBD && !HIDKBD_RAWSCANCODES && !INPUT_KEYBOARD_BYTESTREAM
+	help
+		Use /dev/kbda. Arrows or WASD move, Z/X/C are A/B/C,
+		Enter starts and Escape or Q quits. Fall back to the NSH
+		console if the keyboard cannot be opened.
 
 endchoice
 

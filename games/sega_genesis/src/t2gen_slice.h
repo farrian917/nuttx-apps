@@ -9,13 +9,14 @@
 static inline int t2_execute_slice(int budget, unsigned mask)
 {
   unsigned pc = m68k_get_reg(NULL, M68K_REG_PC);
-  unsigned bit = pc == 0xa12e ? 1u : pc == 0x6120 ? 2u : pc == 0xa0e4 ? 4u : 0u;
+  unsigned bit = pc == 0xa12e ? 1u : pc == 0x6120 ? 2u : pc == 0xa0e4 ? 4u :
+                 pc == 0xfda ? 8u : pc == 0xfee ? 16u : 0u;
   if (!(mask & bit)) return m68k_execute(budget);
 
   int first = m68k_execute(1);
   if (first <= 0 || first >= budget) return first;
   int used = first;
-  if (m68k_get_reg(NULL, M68K_REG_PC) == pc + 6u)
+  if (m68k_get_reg(NULL, M68K_REG_PC) == pc + (bit >= 8u ? 4u : 6u))
     {
       int branch = m68k_execute(1);
       if (branch <= 0) return branch;

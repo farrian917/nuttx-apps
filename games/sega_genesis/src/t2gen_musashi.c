@@ -1,9 +1,6 @@
 #include <nuttx/config.h>
 #include <sys/time.h>
-/* T2GEN v4: Musashi adapter, not a full Genesis emulator.
- * Requires upstream Musashi m68kcpu.c, m68kops.c and headers.
- * No framebuffer rendering or audio in this milestone.
- */
+/* Shared Genesis 68000 adapter. No Z80 execution or audio. */
 #include <stdint.h>
 #include <stddef.h>
 #include <stdlib.h>
@@ -11,6 +8,10 @@
 #include <string.h>
 #include "m68k.h"
 #include "t2gen_musashi.h"
+#include "genesis_launch.h"
+#if defined(CONFIG_GAMES_T2GEN_INPUT_XBOX) || defined(CONFIG_GAMES_DUNE2_INPUT_XBOX)
+# define GENESIS_XBOX
+#endif
 #define T2GEN_LEGACY_RENDER_DIVIDER 3
 
 #ifdef CONFIG_GAMES_T2GEN_V08_NATIVE_SYNC_CHECK
@@ -25,8 +26,16 @@
 #include <stdbool.h>
 #include <fcntl.h>
 #include <unistd.h>
-#ifdef CONFIG_GAMES_T2GEN_INPUT_XBOX
+#if defined(CONFIG_GAMES_T2GEN_INPUT_KEYBOARD) || defined(CONFIG_GAMES_DUNE2_INPUT_KEYBOARD)
+# define GENESIS_USB_KEYBOARD
+# include <nuttx/input/keyboard.h>
+#endif
+#ifdef GENESIS_XBOX
 # include <nuttx/input/xbox-controller.h>
+# if defined(CONFIG_INPUT_KEYBOARD) && !defined(CONFIG_INPUT_KEYBOARD_BYTESTREAM)
+#  define GENESIS_XBOX_EVENTS
+#  include <nuttx/input/keyboard.h>
+# endif
 #endif
 
 
@@ -57,8 +66,8 @@ struct genesis_s {
  uint32_t first_vdp_pc;
 };
 static struct genesis_s g;
-/* V9.7: NuttX Xbox controller -> Genesis 3-button port 1.
- * Based on NX2D V19's /dev/xboxa nonblocking buttonstate interface.
+static bool pal;
+/* NXDoom Xbox keyboard events or raw Xbox reports -> Genesis port 1.
  * Controller sampling happens once per emulated frame, not on every IO read.
  */
 #define PAD_UP    (1u << 0)
@@ -75,43 +84,110 @@ static uint8_t g_pad_data = 0x40u;
 static uint8_t g_pad_ctrl = 0x40u;
 static uint32_t g_pad_frame;
 static uint32_t g_pad_reads;
-#ifdef CONFIG_GAMES_T2GEN_INPUT_XBOX
-static uint32_t g_xbox_samples;
-static uint32_t g_xbox_errors;
+#ifdef GENESIS_XBOX
+#ifdef GENESIS_XBOX_EVENTS
+static bool g_xbox_keyboard;
+
+/* Match xbox_keyboard_report() in the board's USB host driver. Normal
+ * keys and special keycodes occupy separate namespaces. */
+static void xbox_event(const struct keyboard_event_s *event)
+{
+  uint8_t mask;
+  if (event->type == KEYBOARD_PRESS || event->type == KEYBOARD_RELEASE)
+    {
+      switch (event->code)
+        {
+          case 27:   mask = PAD_START; break;
+          case '\n': mask = PAD_A; break;
+          case ' ':  mask = PAD_B; break;
+          default: return;
+        }
+    }
+  else if (event->type == KEYBOARD_SPECPRESS || event->type == KEYBOARD_SPECREL)
+    {
+      switch (event->code)
+        {
+          case KEYCODE_UP:    mask = PAD_UP; break;
+          case KEYCODE_DOWN:  mask = PAD_DOWN; break;
+          case KEYCODE_LEFT:  mask = PAD_LEFT; break;
+          case KEYCODE_RIGHT: mask = PAD_RIGHT; break;
+          case KEYCODE_LCTRL: mask = PAD_C; break;
+          default: return;
+        }
+    }
+  else return;
+
+  if (event->type == KEYBOARD_PRESS || event->type == KEYBOARD_SPECPRESS)
+    g_buttons |= mask;
+  else
+    g_buttons &= (uint8_t)~mask;
+}
+#endif
+
+static void xbox_lost(void)
+{
+  close(g_xbox_fd);
+  g_xbox_fd = -1;
+  g_buttons = 0;
+  puts("Genesis: Xbox input lost; using NSH (Q to quit)");
+}
 #endif
 
 static void xbox_open(void)
 {
-#ifndef CONFIG_GAMES_T2GEN_INPUT_XBOX
   g_xbox_fd = -1;
-  g_buttons = 0;
-  printf("T2GEN: Xbox disabled by config; serial controls available in play\n");
-#else
+  if (!genesis_active->xbox) return;
+#ifdef GENESIS_XBOX
+#ifdef GENESIS_XBOX_EVENTS
+  g_xbox_fd = open("/dev/xboxkbda", O_RDONLY | O_NONBLOCK);
+  g_xbox_keyboard = g_xbox_fd >= 0;
+  if (g_xbox_keyboard)
+    {
+      puts("Genesis: Xbox connected /dev/xboxkbda");
+      return;
+    }
+#endif
   g_xbox_fd = open("/dev/xboxa", O_RDONLY | O_NONBLOCK);
   if (g_xbox_fd < 0)
-    printf("T2GEN V9.7: /dev/xboxa unavailable errno=%d (using NSH)\n", errno);
+    puts("Genesis: Xbox unavailable; using NSH");
   else
-    printf("T2GEN V9.7: Xbox connected /dev/xboxa\n");
+    puts("Genesis: Xbox connected /dev/xboxa");
 #endif
 }
 
 static void xbox_poll(void)
 {
-#ifdef CONFIG_GAMES_T2GEN_INPUT_XBOX
+#ifdef GENESIS_XBOX
   struct xbox_controller_buttonstate_s pad;
   ssize_t n;
   uint8_t buttons = 0;
   if (g_xbox_fd < 0) return;
-  n = read(g_xbox_fd, &pad, sizeof(pad));
-  if (n < 0)
+#ifdef GENESIS_XBOX_EVENTS
+  if (g_xbox_keyboard)
     {
-      if (errno == EAGAIN || errno == EINTR) return;
-      if (++g_xbox_errors == 1u)
-        printf("T2GEN V9.7: Xbox read error errno=%d\n", errno);
-      g_buttons = 0;
+      /* Bound queue processing so a burst cannot starve the emulator. */
+      for (unsigned i = 0; i < 16; i++)
+        {
+          struct keyboard_event_s event;
+          n = read(g_xbox_fd, &event, sizeof(event));
+          if (n < 0 && (errno == EAGAIN || errno == EINTR)) return;
+          if (n != sizeof(event))
+            {
+              xbox_lost();
+              return;
+            }
+          xbox_event(&event);
+        }
       return;
     }
-  if ((size_t)n != sizeof(pad)) return;
+#endif
+  n = read(g_xbox_fd, &pad, sizeof(pad));
+  if (n < 0 && (errno == EAGAIN || errno == EINTR)) return;
+  if (n != sizeof(pad))
+    {
+      xbox_lost();
+      return;
+    }
   if (pad.dpad_up || pad.stick_left_y < -8000) buttons |= PAD_UP;
   if (pad.dpad_down || pad.stick_left_y > 8000) buttons |= PAD_DOWN;
   if (pad.dpad_left || pad.stick_left_x < -8000) buttons |= PAD_LEFT;
@@ -121,9 +197,81 @@ static void xbox_poll(void)
   if (pad.x) buttons |= PAD_C;
   if (pad.start) buttons |= PAD_START;
   g_buttons = buttons;
-  g_xbox_samples++;
 #endif
 }
+
+#ifdef GENESIS_USB_KEYBOARD
+struct usb_pad
+{
+  int fd;
+  uint8_t arrows;
+  uint8_t keys;
+};
+
+static bool usb_poll(struct usb_pad *pad)
+{
+  /* Keep arrow and letter keys independent when both map to one button. */
+  for (unsigned i = 0; i < 16; i++)
+    {
+      struct keyboard_event_s ev;
+      uint8_t *state;
+      uint8_t mask;
+      ssize_t n = read(pad->fd, &ev, sizeof(ev));
+      if (n < 0 && (errno == EAGAIN || errno == EINTR))
+        return false;
+      if (n != sizeof(ev))
+        {
+          close(pad->fd);
+          pad->fd = -1;
+          pad->arrows = pad->keys = g_buttons = 0;
+          puts("Genesis: USB keyboard lost; using NSH (Q to quit)");
+          return false;
+        }
+
+      if (ev.type == KEYBOARD_SPECPRESS || ev.type == KEYBOARD_SPECREL)
+        {
+          state = &pad->arrows;
+          switch (ev.code)
+            {
+              case KEYCODE_UP:    mask = PAD_UP; break;
+              case KEYCODE_DOWN:  mask = PAD_DOWN; break;
+              case KEYCODE_LEFT:  mask = PAD_LEFT; break;
+              case KEYCODE_RIGHT: mask = PAD_RIGHT; break;
+              case KEYCODE_ENTER: mask = PAD_START; break;
+              default: continue;
+            }
+        }
+      else if (ev.type == KEYBOARD_PRESS || ev.type == KEYBOARD_RELEASE)
+        {
+          state = &pad->keys;
+          switch (ev.code)
+            {
+              case 'w': case 'W': mask = PAD_UP; break;
+              case 's': case 'S': mask = PAD_DOWN; break;
+              case 'a': case 'A': mask = PAD_LEFT; break;
+              case 'd': case 'D': mask = PAD_RIGHT; break;
+              case 'z': case 'Z': mask = PAD_A; break;
+              case 'x': case 'X': mask = PAD_B; break;
+              case 'c': case 'C': mask = PAD_C; break;
+              case '\n': case '\r': mask = PAD_START; break;
+              case 27: case 'q': case 'Q':
+                if (ev.type == KEYBOARD_PRESS) return true;
+                continue;
+              default: continue;
+            }
+        }
+      else
+        continue;
+
+      if (ev.type == KEYBOARD_PRESS || ev.type == KEYBOARD_SPECPRESS)
+        *state |= mask;
+      else
+        *state &= ~mask;
+      g_buttons = pad->keys | pad->arrows;
+    }
+  return false;
+}
+#endif
 
 static uint8_t pad_read(void)
 {
@@ -270,7 +418,7 @@ static uint16_t vdp_read16(uint32_t a)
         return t2gen_vdp_read_data();
 
       case 0x04:
-        return t2gen_vdp_read_control();
+        return t2gen_vdp_read_control() | (unsigned)pal;
 
       default:
         return 0xffff;
@@ -285,11 +433,16 @@ static unsigned r8(uint32_t a) {
  if (a >= 0xff0000u) return g.ram[a & 0xffffu];
  if (a >= 0xa10000u && a <= 0xa1001fu) {
   g.io_reads++;
-  if (a == 0xa10001u) return 0xa0; /* hardware version byte */
+  if (a == 0xa10001u) return pal ? 0xe0 : 0xa0; /* hardware version byte */
   if (a == 0xa10003u) return pad_read();
   if (a == 0xa10009u) return g_pad_ctrl;
   return 0xff;
  }
+ /* The silent Z80 sound mailbox must be readable by the 68000. */
+ if (pal && (a & 0xffc000u) == 0xa00000u)
+   return g.ram[RAM_SIZE + (a & 0x1fffu)];
+ if (pal && (a & 0xfffffcu) == 0xc00004u)
+   return (vdp_read16(a) >> ((a & 1u) ? 0 : 8)) & 255u;
  if (a == 0xc00004u || a == 0xc00005u) return a & 1u ? 0x00 : 0x34;
  if (a == 0xa11100u || a == 0xa11101u) return 0;
  if (a == 0xa11200u || a == 0xa11201u) return 0;
@@ -305,7 +458,12 @@ static void w8(uint32_t a,unsigned v) {
 //   if ((a&~3u)==0xc00004u) g.vdp_ctrl++;
 //   return;
 //  }
-if (a == 0xa10003u) {g_pad_data=(uint8_t)v;return;}
+ if (pal && (a & 0xffc000u) == 0xa00000u)
+   {
+     g.ram[RAM_SIZE + (a & 0x1fffu)] = (uint8_t)v;
+     return;
+   }
+ if (a == 0xa10003u) {g_pad_data=(uint8_t)v;return;}
  if (a == 0xa10009u) {g_pad_ctrl=(uint8_t)v;return;}
 if (is_vdp(a))
   {
@@ -1093,9 +1251,9 @@ static void present30(void *arg)
   p->wait=now-p->ready;
 }
 
-/* Pace pairs of VBlanks, not the instruction dispatcher. No skipped
+/* Pace LCD presentations, not the instruction dispatcher. No skipped
  * guest scanlines, interrupts or game updates when the board is late. */
-static void play30(const char *fb)
+static int play30(const char *fb)
 {
   struct ready30 gate={0};
   struct serial_pad pad={0};
@@ -1103,13 +1261,24 @@ static void play30(const char *fb)
   unsigned maxgap=0,mingap=~0u;
   uint32_t carry=0;
   uint64_t before,after,start,last,render=0,work=0,begin;
-  if (!g_bench30 && g_xbox_fd >= 0)
-    printf("T2GEN Xbox: START to start, hold START+A+B+X to quit\n");
+#ifdef GENESIS_USB_KEYBOARD
+  struct usb_pad usb = {.fd = -1};
+  if (!g_bench30 && genesis_active->keyboard)
+    {
+      usb.fd = open("/dev/kbda", O_RDONLY | O_NONBLOCK);
+      if (usb.fd < 0) puts("Genesis: USB keyboard unavailable; using NSH");
+    }
+  if (usb.fd >= 0)
+    puts("Genesis USB keyboard: arrows/WASD move, Z/X/C actions, Enter start, Esc/Q quit");
   else
-    printf("T2GEN M30 %s: P start, A/D move S stop W/V up/down Z/X/C actions Q quit\n",
-         g_bench30?"bench":"play");
+#endif
+  if (!g_bench30 && g_xbox_fd >= 0)
+    printf("Genesis Xbox: START to start, hold START+A+B+X to quit\n");
+  else
+    printf("%s M30 %s: P start, A/D move S stop W/V up/down Z/X/C actions Q quit\n",
+         genesis_active->name,g_bench30?"bench":"play");
   unsigned wait_mask=0;
-  for(unsigned i=0;i<3;i++)
+  for(unsigned i=pal?3:0;i<(pal?5:3);i++)
     if(t2_wait_valid(g.rom,g.romlen,i))wait_mask|=1u<<i;
   t2gen_vdp_set_scanline(0);
   g_pad_frame=0;
@@ -1118,16 +1287,17 @@ static void play30(const char *fb)
   for(;;)
     {
       int cycles=t2_execute_slice(488, g_pad_frame ? wait_mask : 0);
-      if(cycles<=0){printf("M30 CPU stalled\n");goto out;}
+      if(cycles<=0){fail++;printf("M30 CPU stalled\n");goto out;}
       carry+=(unsigned)cycles;
       while(carry>=488)
         {
           carry-=488;
-          if(++line==262)line=0;
+          if(++line==(pal ? 313u : 262u))line=0;
           t2gen_vdp_set_scanline(line);
           if(line==224)
             {
-              if(t2_draw(1,g_pad_frame,2))
+              /* PAL: three presentations for every five guest frames. */
+              if(pal ? (g_pad_frame % 5u) % 2u == 0 : t2_draw(1,g_pad_frame,2))
                 {
                   t2_advance(&gate.clock);
                   gate.ready=0;
@@ -1156,6 +1326,13 @@ static void play30(const char *fb)
               ++g_pad_frame;
               if(g_bench30)g_buttons=bench_pad(g_pad_frame);
               else {
+#ifdef GENESIS_USB_KEYBOARD
+                if (usb.fd >= 0)
+                  {
+                    if (usb_poll(&usb)) goto out;
+                  }
+                else
+#endif
                 if(g_xbox_fd<0){if(serial_input(&pad))goto out;}
                 else xbox_poll();
                 const unsigned quit=PAD_START|PAD_A|PAD_B|PAD_C;
@@ -1185,7 +1362,11 @@ out:
   m68k_set_irq(0);
   if (!g_bench30) t2gen_scan_report();
   printf("M30 exit frame=%lu shown=%u errors=%u late=%u\n",(unsigned long)g_pad_frame,drawn,fail,late);
+#ifdef GENESIS_USB_KEYBOARD
+  if (usb.fd >= 0) close(usb.fd);
+#endif
   if(g_xbox_fd>=0){close(g_xbox_fd);g_xbox_fd=-1;}
+  return fail ? 1 : 0;
 }
 
 static bool g_v029_gameplay;
@@ -1195,9 +1376,10 @@ void t2gen_musashi_set_gameplay(int enabled)
   g_bench30 = enabled == 2;
 }
 
-void t2gen_musashi_probe(const uint8_t *rom,size_t len, const char *fbdev) {
+int t2gen_musashi_probe(const uint8_t *rom,size_t len, const char *fbdev) {
  /* V13: explicit CPU-only benchmark mode. No framebuffer opened. */
  if (fbdev != NULL && strcmp(fbdev, "none") == 0) fbdev = NULL;
+ pal=genesis_active->pal;
  memset(&g,0,sizeof(g));g.rom=rom;g.romlen=len;
  g_v85_ram_watch_count=0;
  g_trace_long_count=0; g_trace_word_count=0;
@@ -1205,8 +1387,8 @@ void t2gen_musashi_probe(const uint8_t *rom,size_t len, const char *fbdev) {
  g_trace_long_vdp=0; g_trace_word_vdp=0;
  g_trace_long_ram=0; g_trace_word_ram=0;
  g_trace_long_other=0; g_trace_word_other=0;
- t2gen_trace_rom(rom,len);
- if (len > 0xa138u)
+ if (!pal) t2gen_trace_rom(rom,len);
+ if (!pal && len > 0xa138u)
    {
      unsigned j;
      static const uint32_t wait_pc[] = {0x00a12eu, 0x00a0e4u, 0x00a0eau, 0x006126u};
@@ -1220,14 +1402,14 @@ void t2gen_musashi_probe(const uint8_t *rom,size_t len, const char *fbdev) {
      printf("T2GEN V8.5 DECODE A12E: CMP.W ($00FF03B0).L,D1; BEQ.S -8 (wait for RAM word change)\n");
      printf("T2GEN V8.5 DECODE A0E4: TST.W ($00FF0222).L; BNE.S -8 (wait for RAM word zero)\n");
    }
- g.ram=calloc(1,RAM_SIZE);
- if (!g.ram) {printf("T2GEN V4: 64KiB RAM allocation failed\n");return;}
+ g.ram=calloc(1,RAM_SIZE + (pal ? 8192u : 0u));
+ if (!g.ram) {printf("T2GEN V4: RAM allocation failed\n");return 1;}
  if (!prepare_tables())
   {
     printf("T2GEN: Musashi table allocation failed\n");
     free(g.ram);
     g.ram = NULL;
-    return;
+    return 1;
   }
 
 t2gen_vdp_reset();
@@ -1235,7 +1417,7 @@ t2gen_vdp_set_dma_reader(genesis_dma_read16);
 m68k_init();
 m68k_set_cpu_type(M68K_CPU_TYPE_68000);
 g_pad_frame=g_pad_reads=0;g_pad_data=g_pad_ctrl=0x40;g_buttons=0;
-xbox_open();
+if (g_v029_gameplay && fbdev && !g_bench30) xbox_open();
 m68k_pulse_reset();
 #ifdef CONFIG_GAMES_T2GEN_V05_TARGET_TRACE
  memset(g_v05_total, 0, sizeof(g_v05_total));
@@ -1275,10 +1457,10 @@ m68k_pulse_reset();
  if(g_v029_gameplay && fbdev)
    {
      t2gen_render_set_view(0);
-     play30(fbdev);
+     int rc = play30(fbdev);
      free(g.ram);
      g.ram=NULL;
-     return;
+     return rc;
    }
  /* V8.4 diagnostic: approximate NTSC scanline timing (488 68K cycles
   * per scanline, 262 lines). Use a bounded run and keep IRQs conservative.
@@ -1517,4 +1699,5 @@ v029_gameplay_done:
  t2gen_vdp_dump();
  printf("T2GEN V9.1: live VBlank rendering; DMA approximate; no Z80 or audio\n");
  free(g.ram);g.ram=NULL;
+ return 0;
 }
