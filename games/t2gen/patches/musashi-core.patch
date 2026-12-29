@@ -1,0 +1,55 @@
+--- a/m68k_in.c
++++ b/m68k_in.c
+@@ -112,8 +112,9 @@
+ /* Build the opcode handler table */
+ void m68ki_build_opcode_table(void);
+ 
+-extern void (*m68ki_instruction_jump_table[0x10000])(void); /* opcode handler jump table */
+-extern unsigned char m68ki_cycles[][0x10000];
++extern void (**m68ki_instruction_jump_table)(void);
++extern unsigned char (*m68ki_cycles)[0x10000];
++extern const unsigned m68ki_cycle_rows;
+ 
+ 
+ /* ======================================================================== */
+@@ -136,8 +137,9 @@
+ 
+ #define NUM_CPU_TYPES 5
+ 
+-void  (*m68ki_instruction_jump_table[0x10000])(void); /* opcode handler jump table */
+-unsigned char m68ki_cycles[NUM_CPU_TYPES][0x10000]; /* Cycles used by CPU type */
++void (**m68ki_instruction_jump_table)(void);
++unsigned char (*m68ki_cycles)[0x10000];
++const unsigned m68ki_cycle_rows = NUM_CPU_TYPES;
+ 
+ /* This is used to generate the opcode handler jump table */
+ typedef struct
+--- a/m68kcpu.c
++++ b/m68kcpu.c
+@@ -41,9 +41,6 @@
+ extern void m68040_fpu_op0(void);
+ extern void m68040_fpu_op1(void);
+ extern void m68881_mmu_ops(void);
+-extern unsigned char m68ki_cycles[][0x10000];
+-extern void (*m68ki_instruction_jump_table[0x10000])(void); /* opcode handler jump table */
+-extern void m68ki_build_opcode_table(void);
+ 
+ #include "m68kops.h"
+ #include "m68kcpu.h"
+--- a/m68kcpu.h
++++ b/m68kcpu.h
+@@ -44,6 +44,14 @@
+ 
+ #include <setjmp.h>
+ 
++/* Pull in NuttX IRQ definitions before Musashi names its registers. */
++#ifdef __NuttX__
++#include <nuttx/irq.h>
++#undef REG_PC
++#undef REG_SP
++#undef REG_FP
++#endif
++
+ /* ======================================================================== */
+ /* ==================== ARCHITECTURE-DEPENDANT DEFINES ==================== */
+ /* ======================================================================== */

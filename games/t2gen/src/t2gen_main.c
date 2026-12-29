@@ -1,6 +1,5 @@
-/* T2 Genesis v1: ROM loading/validation milestone for STM32H743 NuttX.
- * This is NOT a 68000/Z80/VDP emulator yet.
- */
+/* T2GEN: ROM loading and Musashi launcher. */
+#include <nuttx/config.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
@@ -11,13 +10,9 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include <sys/mount.h>
-#include <sys/ioctl.h>
-#include <nuttx/video/fb.h>
-#include "t2gen_boot.h"
-#ifdef CONFIG_GAMES_T2GEN_MUSASHI
+#include "t2gen_vdp.h"
 #include "t2gen_musashi.h"
 #include "t2gen_render.h"
-#endif
 
 #define ROM_MAX (8u * 1024u * 1024u)
 static uint32_t be32(const uint8_t *p)
@@ -83,61 +78,47 @@ static void trace_reset(const uint8_t *rom, size_t len, uint32_t pc)
   printf("T2GEN V3: trace is sequential decoding only; branches not followed\n");
 }
 
-static int display_probe(const char *path)
-{
-  int fd = open(path, O_RDWR);
-  if (fd < 0) { printf("T2GEN: framebuffer open errno=%d\n", errno); return -1; }
-  struct fb_videoinfo_s vinfo;
-  struct fb_planeinfo_s pinfo;
-  if (ioctl(fd, FBIOGET_VIDEOINFO, (unsigned long)(uintptr_t)&vinfo) < 0 ||
-      ioctl(fd, FBIOGET_PLANEINFO, (unsigned long)(uintptr_t)&pinfo) < 0)
-    {printf("T2GEN: framebuffer ioctl failed errno=%d\n", errno); close(fd); return -1;}
-  printf("T2GEN V3 FB: %ux%u fmt=%u bpp=%u stride=%lu mem=%p size=%lu\n",
-         (unsigned)vinfo.xres, (unsigned)vinfo.yres, (unsigned)vinfo.fmt,
-         (unsigned)pinfo.bpp, (unsigned long)pinfo.stride, pinfo.fbmem,
-         (unsigned long)pinfo.fblen);
-  if (vinfo.xres != 1024 || vinfo.yres != 600 || pinfo.bpp != 8 ||
-      pinfo.stride < 1024 || pinfo.fblen < pinfo.stride * 600u || !pinfo.fbmem)
-    {printf("T2GEN V3 FB: expected 1024x600 L8, no writes performed\n"); close(fd); return -1;}
-  /* Non-destructive: framebuffer info only. No palette modification. */
-  printf("T2GEN V3 FB: compatible L8 surface; display not modified\n");
-  close(fd);
-  return 0;
-}
-int t2gen_main(int argc, char **argv)
+static int t2gen_run(int argc, char **argv)
 {
   /* V0.40.2: launching `t2gen` alone starts the game directly. */
   char *default_argv[] =
     {
       (char *)"t2gen",
-      (char *)"/mnt/t2.gen",
+      (char *)CONFIG_GAMES_T2GEN_ROM_PATH,
       (char *)"/dev/fb0",
       (char *)"play",
       NULL
     };
   if (argc == 1)
     {
-      /* V0.40.3: prepare SD card before loading the default ROM.
-       * EEXIST/EBUSY allow repeat launches after a previous mount.
-       */
-      if (mkdir("/mnt", 0755) < 0 && errno != EEXIST)
+      const char *path = default_argv[1];
+      if (path[0] != '/' || path[1] == '\0')
         {
-          printf("T2GEN: mkdir /mnt failed errno=%d\n", errno);
+          printf("T2GEN: set an absolute ROM path in menuconfig\n");
           return 1;
         }
 
-      if (mount("/dev/mmcsd0p0", "/mnt", "vfat", 0, NULL) < 0)
+      if (strncmp(path, "/mnt/", 5) == 0)
         {
-          if (errno != EBUSY)
+          if (mkdir("/mnt", 0755) < 0 && errno != EEXIST)
             {
-              printf("T2GEN: mount /dev/mmcsd0p0 on /mnt failed errno=%d\n", errno);
+              printf("T2GEN: mkdir /mnt failed errno=%d\n", errno);
               return 1;
             }
-          printf("T2GEN: /mnt already mounted; continuing\n");
-        }
-      else
-        {
-          printf("T2GEN: SD card mounted at /mnt\n");
+
+          if (mount("/dev/mmcsd0p0", "/mnt", "vfat", 0, NULL) < 0)
+            {
+              if (errno != EBUSY)
+                {
+                  printf("T2GEN: mount /dev/mmcsd0p0 on /mnt failed errno=%d\n", errno);
+                  return 1;
+                }
+              printf("T2GEN: /mnt already mounted; continuing\n");
+            }
+          else
+            {
+              printf("T2GEN: SD card mounted at /mnt\n");
+            }
         }
 
       argc = 4;
@@ -151,7 +132,7 @@ int t2gen_main(int argc, char **argv)
   int fd = open(argv[1], O_RDONLY);
   if (fd < 0)
     {
-      printf("T2GEN: open failed errno=%d\n", errno);
+      printf("T2GEN: open %s failed errno=%d\n", argv[1], errno);
       return 1;
     }
   struct stat st;
@@ -223,7 +204,6 @@ int t2gen_main(int argc, char **argv)
          (unsigned)(sum & 0xffffu),
          ((sum & 0xffffu) == be16(rom + 0x18e)) ? "MATCH" : "MISMATCH");
   printf("T2GEN: ROM probe OK\n");
-#ifdef CONFIG_GAMES_T2GEN_MUSASHI
   /* V21.1: four-argument shorthand uses 6..1000 for benchmark repeats.
    * Values 0..5 remain the historical rendering view selection.
    * The five-argument form explicitly selects view and repeat count.
@@ -286,26 +266,33 @@ int t2gen_main(int argc, char **argv)
          bench_repeats);
   t2gen_musashi_set_gameplay(gameplay && !strcmp(argv[3], "bench30") ? 2 : gameplay);
   t2gen_musashi_probe(rom, len, argc >= 3 ? argv[2] : NULL);
-#else
-  t2gen_boot_probe(rom, len);
-#endif
   if (!gameplay && argc >= 3 && strcmp(argv[2], "none") != 0)
     {
-#ifdef CONFIG_GAMES_T2GEN_MUSASHI
       t2gen_vdp_dump_write_diagnostics();
-  t2gen_vdp_dump_memory();
+      t2gen_vdp_dump_memory();
       if (t2gen_render_snapshot(argv[2]) < 0)
         printf("T2GEN V21: final snapshot render failed\n");
       if (bench_repeats != 0u)
         t2gen_render_benchmark(argv[2], bench_repeats);
-#else
-      display_probe(argv[2]);
-#endif
     }
 
-#ifdef CONFIG_GAMES_T2GEN_MUSASHI
   t2gen_render_close();
-#endif
   free(rom);
   return 0;
+}
+
+int t2gen_main(int argc, char **argv)
+{
+  static bool running;
+  int ret;
+
+  if (__atomic_test_and_set(&running, __ATOMIC_ACQUIRE))
+    {
+      printf("T2GEN: busy (already running)\n");
+      return -EBUSY;
+    }
+
+  ret = t2gen_run(argc, argv);
+  __atomic_clear(&running, __ATOMIC_RELEASE);
+  return ret;
 }

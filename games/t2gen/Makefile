@@ -1,91 +1,46 @@
 include $(APPDIR)/Make.defs
-PROGNAME = $(CONFIG_GAMES_T2GEN_PROGNAME)
+PROGNAME = t2gen
 PRIORITY = $(CONFIG_GAMES_T2GEN_PRIORITY)
 STACKSIZE = $(CONFIG_GAMES_T2GEN_STACKSIZE)
 MODULE = $(CONFIG_GAMES_T2GEN)
 MAINSRC = src/t2gen_main.c
-ifeq ($(CONFIG_GAMES_T2GEN_MUSASHI),y)
 # Local to this app, including the Musashi opcode handlers.
 CFLAGS += -O2 -fno-strict-aliasing -mno-unaligned-access
-CSRCS = src/t2gen_musashi.c src/t2gen_vdp.c src/t2gen_render.c src/musashi/m68kcpu.c src/musashi/m68kops.c
-CFLAGS += -I$(APPDIR)/games/t2gen/src/musashi
-CFLAGS += -DCONFIG_GAMES_T2GEN_V040_RENDER_DIVIDER=$(CONFIG_GAMES_T2GEN_V040_RENDER_DIVIDER)
-ifeq ($(CONFIG_GAMES_T2GEN_V040_NO_XBOX),y)
-CFLAGS += -DT2GEN_V040_NO_XBOX=1
-endif
-ifneq ($(filter y,$(CONFIG_GAMES_T2GEN_V010_NATIVE_CMP_EXEC) $(CONFIG_GAMES_T2GEN_V011_NATIVE_SYNC_EXEC)),)
-CFLAGS += -DT2GEN_V010_NATIVE_CMP_EXEC=1
-endif
-ifeq ($(CONFIG_GAMES_T2GEN_V011_NATIVE_SYNC_EXEC),y)
-CFLAGS += -DT2GEN_V011_NATIVE_SYNC_EXEC=1
-endif
-ifeq ($(CONFIG_GAMES_T2GEN_V012_NATIVE_BRANCH_EXEC),y)
-CFLAGS += -DT2GEN_V012_NATIVE_BRANCH_EXEC=1
-endif
-ifeq ($(CONFIG_GAMES_T2GEN_V016_SWITCH_DISPATCH),y)
-CFLAGS += -DT2GEN_V016_SWITCH_DISPATCH=1
-endif
-ifeq ($(CONFIG_GAMES_T2GEN_V018_ROUTINE_DISPATCH),y)
-CFLAGS += -DT2GEN_V018_ROUTINE_DISPATCH=1
-endif
-ifeq ($(CONFIG_GAMES_T2GEN_V017_NATIVE_SYNC_RTS),y)
-CFLAGS += -DT2GEN_V017_NATIVE_SYNC_RTS=1
-endif
-ifeq ($(CONFIG_GAMES_T2GEN_V015_PAIRED_SYNC),y)
-CFLAGS += -DT2GEN_V015_PAIRED_SYNC=1
-endif
-ifeq ($(CONFIG_GAMES_T2GEN_V03811_PAIR_STATS),y)
-CFLAGS += -DT2GEN_V03811_PAIR_STATS=1
-endif
-ifneq ($(filter y,$(CONFIG_GAMES_T2GEN_V05_TARGET_TRACE) $(CONFIG_GAMES_T2GEN_V06_FLOW_TRACE) $(CONFIG_GAMES_T2GEN_V07_EPISODES)),)
-CFLAGS += -DM68K_INSTRUCTION_HOOK=1
-endif
-else
-CSRCS = src/t2gen_boot.c
-endif
+MUSASHI_BUILD := src/musashi-build
+CSRCS = src/t2gen_musashi.c src/t2gen_vdp.c src/t2gen_render.c $(MUSASHI_BUILD)/m68kcpu.c $(MUSASHI_BUILD)/m68kops.c
+CFLAGS += -I$(APPDIR)/games/t2gen/$(MUSASHI_BUILD)
 
-ifeq ($(CONFIG_GAMES_T2GEN_V019_PREDECODED_SYNC),y)
-CFLAGS += -DT2GEN_V019_PREDECODED_SYNC=1
-endif
-
-ifeq ($(CONFIG_GAMES_T2GEN_V020_DIRECT_BRANCH),y)
-CFLAGS += -DT2GEN_V020_DIRECT_BRANCH=1
-endif
-
-ifeq ($(CONFIG_GAMES_T2GEN_V021_OPCODE_PROFILE),y)
-CFLAGS += -DT2GEN_V021_OPCODE_PROFILE=1
-endif
-
-ifeq ($(CONFIG_GAMES_T2GEN_V022_PC_PROFILE),y)
-CFLAGS += -DT2GEN_V022_PC_PROFILE=1
-endif
-
-ifeq ($(CONFIG_GAMES_T2GEN_V023_NATIVE_5670),y)
-CFLAGS += -DT2GEN_V023_NATIVE_5670=1
-endif
-
-ifeq ($(CONFIG_GAMES_T2GEN_V024_NATIVE_DBF),y)
-CFLAGS += -DT2GEN_V024_NATIVE_DBF=1
-endif
-
-ifeq ($(CONFIG_GAMES_T2GEN_V025_NATIVE_MOVEQ),y)
-CFLAGS += -DT2GEN_V025_NATIVE_MOVEQ=1
-endif
-
-ifeq ($(CONFIG_GAMES_T2GEN_V026_FAST_DISPATCH),y)
-CFLAGS += -DT2GEN_V026_FAST_DISPATCH=1
-endif
-
-ifeq ($(CONFIG_GAMES_T2GEN_V027_FAST_POLL),y)
-CFLAGS += -DT2GEN_V027_FAST_POLL=1
-endif
-
-ifeq ($(CONFIG_GAMES_T2GEN_V028_PC_HASH_DISPATCH),y)
-CFLAGS += -DT2GEN_V028_PC_HASH_DISPATCH=1
-endif
-
-ifeq ($(CONFIG_GAMES_T2GEN_V0389_DIAGNOSTIC_PROFILING),y)
-CFLAGS += -DT2GEN_V0389_DIAGNOSTIC_PROFILING=1
-endif
+# Genesis uses the original 68000. Select the CPU via Musashi's own options.
+CFLAGS += -DM68K_EMULATE_010=0 -DM68K_EMULATE_EC020=0 -DM68K_EMULATE_020=0
+CFLAGS += -DM68K_EMULATE_030=0 -DM68K_EMULATE_040=0 -DM68K_EMULATE_PMMU=0
 
 include $(APPDIR)/Application.mk
+
+# Generated Make.dep drops the src/ prefix here. Rebuild on menu changes.
+$(COBJS) $(MAINCOBJ): $(TOPDIR)/include/nuttx/config.h Makefile
+$(filter %t2gen_render.c$(SUFFIX)$(OBJEXT),$(COBJS)): src/t2gen_scale.h
+
+$(filter %t2gen_musashi.c$(SUFFIX)$(OBJEXT),$(COBJS)): src/t2gen_slice.h src/t2gen_wait.h
+
+# Only relocate the two large tables. Generate upstream opcode handlers as-is.
+MUSASHI_READY := $(MUSASHI_BUILD)/.ready
+MUSASHI_INPUTS := $(wildcard src/musashi/m68k*.c src/musashi/m68k*.h src/musashi/softfloat/*)
+
+$(MUSASHI_READY): src/musashi/m68kmake.c Makefile patches/musashi-core.patch $(MUSASHI_INPUTS)
+	$(Q) mkdir -p $(MUSASHI_BUILD)/softfloat
+	$(Q) cp src/musashi/m68k*.[ch] $(MUSASHI_BUILD)/
+	$(Q) cp src/musashi/softfloat/* $(MUSASHI_BUILD)/softfloat/
+	$(Q) patch -s --batch -F0 -p1 -d $(MUSASHI_BUILD) < patches/musashi-core.patch
+	$(Q) cd $(MUSASHI_BUILD) && $(HOSTCC) -o m68kmake m68kmake.c && ./m68kmake
+	$(Q) touch $@
+
+src/musashi/m68kmake.c:
+	@echo 'Missing Musashi: run git submodule update --init --recursive in apps' >&2
+	@exit 1
+
+context:: $(MUSASHI_READY)
+$(PREFIX).depend $(COBJS): $(MUSASHI_READY)
+$(MUSASHI_BUILD)/m68kcpu.c $(MUSASHI_BUILD)/m68kops.c: | $(MUSASHI_READY)
+
+clean::
+	$(Q) rm -rf src/musashi-build

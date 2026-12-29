@@ -1,19 +1,21 @@
-# T2GEN v4 — Musashi integration adapter (source scaffold)
+# T2GEN on NuttX
 
-**Not a complete emulator.** The external Musashi CPU core is not bundled.
-The default configuration runs the proven v3 startup bus diagnostic.
+From the `apps` repository root, initialize the pinned [Musashi](https://github.com/kstenerud/Musashi) CPU core before building:
 
-To enable CPU execution:
-1. Obtain upstream Musashi source and generated m68kops.c from its project.
-2. Copy required files into src/musashi (see that directory's README).
-3. Set CONFIG_GAMES_T2GEN_MUSASHI=y and rebuild NuttX.
-4. Run `t2gen /mnt/t2.gen /dev/fb0`.
+```sh
+git submodule update --init --recursive -- games/t2gen/src/musashi
+```
 
-The adapter maps cartridge ROM, 64 KiB 68000 RAM, basic Genesis I/O and
-VDP register access. VDP/Z80 timing, interrupts, graphics and sound are NOT
-implemented. VDP write counts are diagnostic, not proof of successful boot.
+The build uses the host C compiler (`HOSTCC`) and `patch`. It copies the
+upstream sources to `src/musashi-build` and applies `patches/musashi-core.patch`
+to put the jump and cycle tables in SDRAM and avoid NuttX register macro
+collisions. `m68kmake`
+generates the normal Musashi instruction handlers. No post-generation edits
+or replacement opcodes are used. The adapter can skip repeated idle polling
+within a scanline after Musashi executes a verified loop. Do not edit the
+generated directory; `make clean` removes it.
 
-Known limitations: incomplete Genesis I/O register semantics, simplistic
-VDP status, no Z80, no interrupts, no cycle accuracy, no SRAM or mapper.
-The Musashi code may require adjusting include paths or configuration
-for your specific upstream revision. Do not run unbounded execution.
+Enable **Games → T2GEN** in NuttX menuconfig. The default `t2gen` command
+loads `/mnt/t2.gen` from microSD and starts playback on `/dev/fb0`. Set
+**ROM path** to use a different file. For NSH controls, press P to start,
+A/D to move, S to stop, W/V for up/down, Z/X/C for actions and Q to exit.

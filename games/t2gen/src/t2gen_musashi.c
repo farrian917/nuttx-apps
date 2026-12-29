@@ -1,3 +1,4 @@
+#include <nuttx/config.h>
 #include <sys/time.h>
 /* T2GEN v4: Musashi adapter, not a full Genesis emulator.
  * Requires upstream Musashi m68kcpu.c, m68kops.c and headers.
@@ -10,26 +11,43 @@
 #include <string.h>
 #include "m68k.h"
 #include "t2gen_musashi.h"
-/* Kconfig int may be absent from an existing .config until menuconfig. */
-#ifndef CONFIG_GAMES_T2GEN_V040_RENDER_DIVIDER
-#  define CONFIG_GAMES_T2GEN_V040_RENDER_DIVIDER 3
-#endif
+#define T2GEN_LEGACY_RENDER_DIVIDER 3
 
-#if defined(CONFIG_GAMES_T2GEN_V08_NATIVE_SYNC_CHECK) || defined(CONFIG_GAMES_T2GEN_V010_NATIVE_CMP_EXEC)
+#ifdef CONFIG_GAMES_T2GEN_V08_NATIVE_SYNC_CHECK
 #include "t2gen_native_sync.h"
 #endif
 #include "t2gen_render.h"
 
 #include <errno.h>
 #include <stdio.h>
-#include "musashi/m68kops.h"
-#include <syslog.h>
+#include "m68kops.h"
 #include "t2gen_vdp.h"
 #include <stdbool.h>
 #include <fcntl.h>
 #include <unistd.h>
-#include <nuttx/input/xbox-controller.h>
+#ifdef CONFIG_GAMES_T2GEN_INPUT_XBOX
+# include <nuttx/input/xbox-controller.h>
+#endif
 
+
+/* Musashi initializes both tables once. Keep their backing storage for
+ * subsequent launches. One allocation is larger than either internal SRAM
+ * heap, avoiding the SRAM2 tile cache. */
+static bool prepare_tables(void)
+{
+  if (m68ki_instruction_jump_table != NULL) return true;
+  size_t jumps = 0x10000u * sizeof(*m68ki_instruction_jump_table);
+  size_t bytes = jumps + m68ki_cycle_rows * sizeof(*m68ki_cycles);
+  uint8_t *block = malloc(bytes);
+  if ((uintptr_t)block < 0xc0000000u || (uintptr_t)block > 0xc2000000u - bytes)
+    {
+      free(block);
+      return false;
+    }
+  m68ki_instruction_jump_table = (void *)block;
+  m68ki_cycles = (void *)(block + jumps);
+  return true;
+}
 
 #define RAM_SIZE 65536u
 struct genesis_s {
@@ -57,29 +75,29 @@ static uint8_t g_pad_data = 0x40u;
 static uint8_t g_pad_ctrl = 0x40u;
 static uint32_t g_pad_frame;
 static uint32_t g_pad_reads;
+#ifdef CONFIG_GAMES_T2GEN_INPUT_XBOX
 static uint32_t g_xbox_samples;
 static uint32_t g_xbox_errors;
+#endif
 
 static void xbox_open(void)
 {
-#ifdef T2GEN_V040_NO_XBOX
+#ifndef CONFIG_GAMES_T2GEN_INPUT_XBOX
   g_xbox_fd = -1;
   g_buttons = 0;
   printf("T2GEN: Xbox disabled by config; serial controls available in play\n");
-  return;
-#endif
+#else
   g_xbox_fd = open("/dev/xboxa", O_RDONLY | O_NONBLOCK);
   if (g_xbox_fd < 0)
-    printf("T2GEN V9.7: /dev/xboxa unavailable errno=%d (pad idle)\n", errno);
+    printf("T2GEN V9.7: /dev/xboxa unavailable errno=%d (using NSH)\n", errno);
   else
     printf("T2GEN V9.7: Xbox connected /dev/xboxa\n");
+#endif
 }
 
 static void xbox_poll(void)
 {
-#ifdef T2GEN_V040_NO_XBOX
-  return;
-#endif
+#ifdef CONFIG_GAMES_T2GEN_INPUT_XBOX
   struct xbox_controller_buttonstate_s pad;
   ssize_t n;
   uint8_t buttons = 0;
@@ -104,6 +122,7 @@ static void xbox_poll(void)
   if (pad.start) buttons |= PAD_START;
   g_buttons = buttons;
   g_xbox_samples++;
+#endif
 }
 
 static uint8_t pad_read(void)
@@ -172,10 +191,6 @@ static uint32_t g_trace_long_ram;
 static uint32_t g_trace_word_ram;
 static uint32_t g_trace_long_other;
 static uint32_t g_trace_word_other;
-extern void t2gen_v0384_table_snapshot(void);
-extern void t2gen_v0384_table_check(unsigned long frame);
-extern void t2gen_v0387_report(unsigned long frame);
-extern void t2gen_v0388_report(unsigned long frame);
 void t2gen_trace_rom(const uint8_t *rom, size_t len)
 {
   static const uint32_t addresses[] = {0x00025cu, 0x004ab0u, 0x00eb02u, 0x00aa0eu};
@@ -940,50 +955,6 @@ static void t2gen_v08_hook(unsigned int pc)
     }
   t2gen_v07_hook(pc);
 }
-#ifdef CONFIG_GAMES_T2GEN_V010_NATIVE_CMP_EXEC
-extern unsigned long t2gen_v010_native_cmp_count(void);
-#ifdef CONFIG_GAMES_T2GEN_V011_NATIVE_SYNC_EXEC
-extern unsigned long t2gen_v011_native_cmp_d0_count(void);
-extern unsigned long t2gen_v011_native_tst_count(void);
-#ifdef CONFIG_GAMES_T2GEN_V015_PAIRED_SYNC
-extern unsigned long t2gen_v016_paired_count(unsigned int i);
-extern unsigned long t2gen_v016_paired_fallback(unsigned int i);
-#endif
-#ifdef CONFIG_GAMES_T2GEN_V018_ROUTINE_DISPATCH
-#ifdef T2GEN_V022_PC_PROFILE
-extern unsigned long t2gen_v022_total(void);
-extern unsigned long t2gen_v022_overflow(void);
-extern unsigned long t2gen_v022_opcode_count(unsigned int kind);
-extern unsigned int t2gen_v022_top(unsigned int rank, unsigned long *pc,
-                                  unsigned int *opcode, unsigned long *count);
-#endif
-#ifdef T2GEN_V021_OPCODE_PROFILE
-extern unsigned long t2gen_v021_total(void);
-extern unsigned long t2gen_v021_overflow(void);
-extern unsigned long t2gen_v021_group(unsigned int i);
-extern unsigned int t2gen_v021_top(unsigned int rank, unsigned int *opcode,
-                                  unsigned long *count);
-#endif
-#ifdef T2GEN_V020_DIRECT_BRANCH
-extern unsigned long t2gen_v020_direct_count(unsigned int i);
-extern unsigned long t2gen_v020_fallback_count(unsigned int i);
-#endif
-#ifdef T2GEN_V019_PREDECODED_SYNC
-extern unsigned long t2gen_v019_fast_count(unsigned int i);
-extern unsigned long t2gen_v019_fallback_count(unsigned int i);
-#endif
-extern unsigned long t2gen_v018_followup_count(unsigned int i);
-extern unsigned long t2gen_v018_exit_count(unsigned int i);
-#endif
-#ifdef CONFIG_GAMES_T2GEN_V017_NATIVE_SYNC_RTS
-extern unsigned long t2gen_v017_rts_count(unsigned int i);
-#endif
-#ifdef CONFIG_GAMES_T2GEN_V012_NATIVE_BRANCH_EXEC
-extern unsigned long t2gen_v012_branch_count(unsigned int i);
-extern unsigned long t2gen_v012_branch_taken(unsigned int i);
-#endif
-#endif
-#endif
 static void t2gen_v08_report(void)
 {
 
@@ -1020,33 +991,6 @@ static void t2gen_v08_report(void)
 }
 #endif
 
-#ifdef T2GEN_V025_NATIVE_MOVEQ
-extern unsigned long t2gen_v025_moveq_count(void);
-extern unsigned long t2gen_v025_moveq_negative(void);
-extern unsigned long t2gen_v025_moveq_zero(void);
-#endif
-
-/* V0.23 reporting must not depend on V0.8's optional diagnostics. */
-#ifdef T2GEN_V024_NATIVE_DBF
-extern unsigned long t2gen_v024_dbf_count(void);
-extern unsigned long t2gen_v024_dbf_taken(void);
-extern unsigned long t2gen_v024_dbf_expired(void);
-#endif
-#ifdef T2GEN_V023_NATIVE_5670
-extern unsigned long t2gen_v023_tst_count(void);
-extern unsigned long t2gen_v023_beq_count(void);
-extern unsigned long t2gen_v023_beq_taken(void);
-extern unsigned long t2gen_v023_fallback(unsigned int i);
-
-static void t2gen_v023_report(void)
-{
-  printf("T2GEN V0.23 NATIVE_5670: tst=%lu beq=%lu taken=%lu fallback_tst=%lu fallback_beq=%lu\n",
-         t2gen_v023_tst_count(), t2gen_v023_beq_count(),
-         t2gen_v023_beq_taken(), t2gen_v023_fallback(0),
-         t2gen_v023_fallback(1));
-}
-#endif
-
 /* V0.5: observe a few candidate game-state words on each trace interval.
  * Values are hypotheses, not confirmed player coordinates or game state.
  */
@@ -1076,7 +1020,7 @@ static void t2gen_v05_ram_words(uint32_t frame)
 #include <time.h>
 #include <poll.h>
 #include "t2gen_pace.h"
-#include "t2gen_wait.h"
+#include "t2gen_slice.h"
 
 static bool g_bench30;
 static bool now30(uint64_t *now)
@@ -1159,18 +1103,21 @@ static void play30(const char *fb)
   unsigned maxgap=0,mingap=~0u;
   uint32_t carry=0;
   uint64_t before,after,start,last,render=0,work=0,begin;
-  printf("T2GEN M30 %s: P start, A/D move S stop W/V up/down Z/X/C actions Q quit\n",
+  if (!g_bench30 && g_xbox_fd >= 0)
+    printf("T2GEN Xbox: START to start, hold START+A+B+X to quit\n");
+  else
+    printf("T2GEN M30 %s: P start, A/D move S stop W/V up/down Z/X/C actions Q quit\n",
          g_bench30?"bench":"play");
-  t2_wait_mask=0;
+  unsigned wait_mask=0;
   for(unsigned i=0;i<3;i++)
-    if(t2_wait_valid(g.rom,g.romlen,i))t2_wait_mask|=1u<<i;
+    if(t2_wait_valid(g.rom,g.romlen,i))wait_mask|=1u<<i;
   t2gen_vdp_set_scanline(0);
   g_pad_frame=0;
   if(!now30(&start))goto clock_error;
   begin=last=gate.clock.deadline=start;
   for(;;)
     {
-      int cycles=m68k_execute(488);
+      int cycles=t2_execute_slice(488, g_pad_frame ? wait_mask : 0);
       if(cycles<=0){printf("M30 CPU stalled\n");goto out;}
       carry+=(unsigned)cycles;
       while(carry>=488)
@@ -1235,7 +1182,6 @@ clock_error:
   fail++;
   printf("M30 monotonic clock failed\n");
 out:
-  t2_wait_mask=0;
   m68k_set_irq(0);
   if (!g_bench30) t2gen_scan_report();
   printf("M30 exit frame=%lu shown=%u errors=%u late=%u\n",(unsigned long)g_pad_frame,drawn,fail,late);
@@ -1276,7 +1222,7 @@ void t2gen_musashi_probe(const uint8_t *rom,size_t len, const char *fbdev) {
    }
  g.ram=calloc(1,RAM_SIZE);
  if (!g.ram) {printf("T2GEN V4: 64KiB RAM allocation failed\n");return;}
- if (m68ki_alloc_tables() != 0)
+ if (!prepare_tables())
   {
     printf("T2GEN: Musashi table allocation failed\n");
     free(g.ram);
@@ -1284,31 +1230,9 @@ void t2gen_musashi_probe(const uint8_t *rom,size_t len, const char *fbdev) {
     return;
   }
 
-  syslog(LOG_ERR,
-       "Musashi instruction table: %p\n",
-       (void *)m68ki_instruction_jump_table);
-
-syslog(LOG_ERR,
-       "Musashi cycle table: %p\n",
-       (void *)m68ki_cycles);
-
-printf("T2GEN: Musashi tables allocated\n");
-
 t2gen_vdp_reset();
 t2gen_vdp_set_dma_reader(genesis_dma_read16);
-#ifdef CONFIG_GAMES_T2GEN_V015_PAIRED_SYNC
-  printf("T2GEN V0.38.11 PAIRED_CONFIG: enabled=1 source=V015_PAIRED_SYNC stats=%d\n",
-#ifdef CONFIG_GAMES_T2GEN_V03811_PAIR_STATS
-         1
-#else
-         0
-#endif
-         );
-#else
-  printf("T2GEN V0.38.11 PAIRED_CONFIG: enabled=0 (enable CONFIG_GAMES_T2GEN_V015_PAIRED_SYNC)\n");
-#endif
 m68k_init();
-  if (!g_v029_gameplay) t2gen_v0384_table_snapshot();
 m68k_set_cpu_type(M68K_CPU_TYPE_68000);
 g_pad_frame=g_pad_reads=0;g_pad_data=g_pad_ctrl=0x40;g_buttons=0;
 xbox_open();
@@ -1391,7 +1315,7 @@ m68k_pulse_reset();
   struct timeval t0,t1, cpu_t0;
   uint32_t render_max_us=0;
   if (g_v029_gameplay)
-    printf("T2GEN V0.29 GAMEPLAY: framebuffer=%s, continuous execution, render every %d frames; hold START+A+B+C for 2 seconds to quit\n", fbdev, CONFIG_GAMES_T2GEN_V040_RENDER_DIVIDER);
+    printf("T2GEN V0.29 GAMEPLAY: framebuffer=%s, continuous execution, render every %d frames; hold START+A+B+C for 2 seconds to quit\n", fbdev, T2GEN_LEGACY_RENDER_DIVIDER);
   else
     printf("T2GEN V9.2: execution_limit=%lu cycles line_cycles=%lu (~%lu frames)\n",
            (unsigned long)cycle_limit, (unsigned long)cycles_per_line,
@@ -1479,38 +1403,9 @@ m68k_pulse_reset();
                     t2gen_render_print_window(dt, render_us - fps_render_us_start);
                   fps_render_us_start = render_us;
                   fps_start = wall_now;
-#if defined(CONFIG_GAMES_T2GEN_V015_PAIRED_SYNC) && defined(CONFIG_GAMES_T2GEN_V03811_PAIR_STATS)
-                  {
-                    static unsigned long previous_pairs[3];
-                    static unsigned long previous_fallbacks[3];
-                    unsigned long pairs[3], fallbacks[3];
-                    unsigned int i;
-                    for (i = 0; i < 3; i++)
-                      {
-                        pairs[i] = t2gen_v016_paired_count(i);
-                        fallbacks[i] = t2gen_v016_paired_fallback(i);
-                      }
-                    printf("T2GEN V0.38.11 PAIRED_WINDOW: frame=%lu a12e_a134=%lu 6120_6126=%lu a0e4_a0ea=%lu fallback=%lu,%lu,%lu\n",
-                           (unsigned long)g_pad_frame,
-                           pairs[0] - previous_pairs[0],
-                           pairs[1] - previous_pairs[1],
-                           pairs[2] - previous_pairs[2],
-                           fallbacks[0] - previous_fallbacks[0],
-                           fallbacks[1] - previous_fallbacks[1],
-                           fallbacks[2] - previous_fallbacks[2]);
-                    for (i = 0; i < 3; i++)
-                      {
-                        previous_pairs[i] = pairs[i];
-                        previous_fallbacks[i] = fallbacks[i];
-                      }
-                  }
-#endif
 #if defined(CONFIG_GAMES_T2GEN_V072_ROW_METADATA) || defined(CONFIG_GAMES_T2GEN_V073_DIRECT_OPAQUE)
                   t2gen_render_v072_report((unsigned long)g_pad_frame);
 #endif
-                  t2gen_v0384_table_check((unsigned long)g_pad_frame);
-                  t2gen_v0387_report((unsigned long)g_pad_frame);
-                  t2gen_v0388_report((unsigned long)g_pad_frame);
                   fps_renders = 0;
                 }
             }
@@ -1518,7 +1413,7 @@ m68k_pulse_reset();
            * animation observation. No wall-clock pacing yet.
            */
           if (line == 224u && fbdev != NULL &&
-              (t2gen_vdp_state()->frames % CONFIG_GAMES_T2GEN_V040_RENDER_DIVIDER) == 0u)
+              (t2gen_vdp_state()->frames % T2GEN_LEGACY_RENDER_DIVIDER) == 0u)
             {
               gettimeofday(&t0,NULL);
               int render_result=t2gen_render_snapshot(fbdev);
@@ -1563,37 +1458,6 @@ m68k_pulse_reset();
       slice++;
     }
   m68k_set_irq(0);
-#ifdef T2GEN_V022_PC_PROFILE
-  {
-    static const unsigned int tracked[4] = {0x4a79, 0x67f8, 0x51c8, 0x51cf};
-    unsigned int i, op;
-    unsigned long pc, count;
-    printf("T2GEN V0.22 PC_PROFILE: total=%lu overflow=%lu\n",
-           t2gen_v022_total(), t2gen_v022_overflow());
-    for (i = 0; i < 4; i++)
-      printf("T2GEN V0.22 OPCODE: opcode=%04X count=%lu\n",
-             tracked[i], t2gen_v022_opcode_count(i));
-    for (i = 0; i < 32; i++)
-      if (t2gen_v022_top(i, &pc, &op, &count))
-        printf("T2GEN V0.22 HOT_PC: rank=%u pc=%06lX opcode=%04X count=%lu\n",
-               i + 1, pc, op, count);
-  }
-#endif
-#ifdef T2GEN_V021_OPCODE_PROFILE
-  {
-    unsigned int i, opcode;
-    unsigned long count;
-    printf("T2GEN V0.21 PROFILE: total=%lu overflow=%lu\n",
-           t2gen_v021_total(), t2gen_v021_overflow());
-    for (i = 0; i < 16; i++)
-      printf("T2GEN V0.21 GROUP: high_nibble=%X count=%lu\n",
-             i, t2gen_v021_group(i));
-    for (i = 0; i < 24; i++)
-      if (t2gen_v021_top(i, &opcode, &count))
-        printf("T2GEN V0.21 TOP: rank=%u opcode=%04X count=%lu\n",
-               i + 1, opcode, count);
-  }
-#endif
 #ifdef CONFIG_GAMES_T2GEN_V05_TARGET_TRACE
   m68k_set_instr_hook_callback(NULL);
   t2gen_v05_report();
@@ -1609,66 +1473,10 @@ m68k_pulse_reset();
   t2gen_v08_report();
 #endif /* V08 checker */
 #endif /* V07 episodes */
-#ifdef T2GEN_V023_NATIVE_5670
-  t2gen_v023_report();
-#endif
-#ifdef T2GEN_V025_NATIVE_MOVEQ
-  printf("T2GEN V0.25 NATIVE_MOVEQ: executed=%lu negative=%lu zero=%lu\n",
-         t2gen_v025_moveq_count(), t2gen_v025_moveq_negative(),
-         t2gen_v025_moveq_zero());
-#endif
-#ifdef T2GEN_V024_NATIVE_DBF
-  printf("T2GEN V0.24 NATIVE_DBF: executed=%lu taken=%lu expired=%lu\n",
-         t2gen_v024_dbf_count(), t2gen_v024_dbf_taken(),
-         t2gen_v024_dbf_expired());
-#endif
-#ifdef CONFIG_GAMES_T2GEN_V010_NATIVE_CMP_EXEC
-  printf("T2GEN V0.10 NATIVE_EXEC: cmp_a12e=%lu\n",
-         t2gen_v010_native_cmp_count());
-#ifdef CONFIG_GAMES_T2GEN_V011_NATIVE_SYNC_EXEC
-  printf("T2GEN V0.11 NATIVE_EXEC: cmp_6120=%lu tst_a0e4=%lu\n",
-         t2gen_v011_native_cmp_d0_count(), t2gen_v011_native_tst_count());
-#ifdef CONFIG_GAMES_T2GEN_V012_NATIVE_BRANCH_EXEC
-  printf("T2GEN V0.12 NATIVE_BRANCH: a134=%lu taken=%lu 6126=%lu taken=%lu a0ea=%lu taken=%lu\n",
-         t2gen_v012_branch_count(0), t2gen_v012_branch_taken(0),
-         t2gen_v012_branch_count(1), t2gen_v012_branch_taken(1),
-         t2gen_v012_branch_count(2), t2gen_v012_branch_taken(2));
-#endif
-#ifdef T2GEN_V020_DIRECT_BRANCH
-  printf("T2GEN V0.20 DIRECT: a134=%lu fallback=%lu 6126=%lu fallback=%lu a0ea=%lu fallback=%lu\n",
-         t2gen_v020_direct_count(0), t2gen_v020_fallback_count(0),
-         t2gen_v020_direct_count(1), t2gen_v020_fallback_count(1),
-         t2gen_v020_direct_count(2), t2gen_v020_fallback_count(2));
-#endif
-#ifdef T2GEN_V019_PREDECODED_SYNC
-  printf("T2GEN V0.19 PREDECODE: a134=%lu fallback=%lu 6126=%lu fallback=%lu a0ea=%lu fallback=%lu\n",
-         t2gen_v019_fast_count(0), t2gen_v019_fallback_count(0),
-         t2gen_v019_fast_count(1), t2gen_v019_fallback_count(1),
-         t2gen_v019_fast_count(2), t2gen_v019_fallback_count(2));
-#endif
-#ifdef CONFIG_GAMES_T2GEN_V018_ROUTINE_DISPATCH
-  printf("T2GEN V0.18 ROUTINE: a12e=%lu exit=%lu 6120=%lu exit=%lu a0e4=%lu exit=%lu\n",
-         t2gen_v018_followup_count(0), t2gen_v018_exit_count(0),
-         t2gen_v018_followup_count(1), t2gen_v018_exit_count(1),
-         t2gen_v018_followup_count(2), t2gen_v018_exit_count(2));
-#endif
-#ifdef CONFIG_GAMES_T2GEN_V017_NATIVE_SYNC_RTS
-  printf("T2GEN V0.17 NATIVE_RTS: a136=%lu 6128=%lu a0ec=%lu\n",
-         t2gen_v017_rts_count(0), t2gen_v017_rts_count(1),
-         t2gen_v017_rts_count(2));
-#endif
-#ifdef CONFIG_GAMES_T2GEN_V015_PAIRED_SYNC
-  printf("T2GEN V0.16 PAIRED: a134=%lu fallback=%lu 6126=%lu fallback=%lu a0ea=%lu fallback=%lu\n",
-         t2gen_v016_paired_count(0), t2gen_v016_paired_fallback(0),
-         t2gen_v016_paired_count(1), t2gen_v016_paired_fallback(1),
-         t2gen_v016_paired_count(2), t2gen_v016_paired_fallback(2));
-#endif
-#endif
-#endif
+v029_gameplay_done:
   gettimeofday(&wall_now, NULL);
   uint64_t wall_us = (uint64_t)((int64_t)(wall_now.tv_sec - wall_start.tv_sec) * 1000000ll +
                                 (int64_t)(wall_now.tv_usec - wall_start.tv_usec));
-v029_gameplay_done:
   printf("T2GEN V13 MODE: %s\n", fbdev ? "video" : "cpu-only");
   printf("T2GEN V9.9 TOTAL: wall_ms=%llu emulated_frames=%lu rendered=%lu emu_fps=%lu.%02lu display_fps=%lu.%02lu\n",
          (unsigned long long)(wall_us / 1000ull),

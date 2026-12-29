@@ -2,7 +2,6 @@
 #define T2GEN_WAIT_H
 #include <string.h>
 #include <stdint.h>
-extern unsigned t2_wait_mask;
 static inline int t2_wait_valid(const uint8_t *rom,size_t size,unsigned i)
 {
   static const unsigned pc[]={0xa12e,0x6120,0xa0e4};

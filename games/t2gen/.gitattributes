@@ -1,0 +1,2 @@
+# Preserve upstream patch context, including blank lines and tabs.
+patches/musashi-*.patch text eol=lf -whitespace

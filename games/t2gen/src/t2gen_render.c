@@ -24,8 +24,8 @@
 #endif
 #include "t2gen_vdp.h"
 #include "t2gen_render.h"
-#define OUT_W 1024u
-#define OUT_H 600u
+#include "t2gen_scale.h"
+static unsigned g_panel_w, g_panel_h;
 #define SRC_H 224u
 /* V0.43: native-sized L8 output, centered without CPU scaling. */
 #define T2GEN_NATIVE_CENTER 1
@@ -1154,7 +1154,6 @@ static uint8_t g_red[64], g_green[64], g_blue[64];
 #if defined(CONFIG_ARCH_CHIP_STM32H743XI) && defined(CONFIG_STM32_LTDC) && defined(CONFIG_STM32_DMA2D)
 #define T2_SCANOUT_GUARD 1
 #define T2_LCD(off) (*(volatile uint32_t *)(0x50001000u+(off)))
-#include "t2gen_scale.h"
 /* On the H743 use the original L8 surface plus a private SDRAM page.
  * Limit outstanding FMC reads while scanning the full layer. */
 #define T2_FMC_ISS (*(volatile uint32_t *)0x51006008u)
@@ -1166,21 +1165,30 @@ static int full_begin(void)
 {
   if (spare) return restore_pending ? -ETIMEDOUT : 0;
   if (g_v048_double || !g_dma_enabled || (T2_LCD(0x94)&7)!=5 ||
-      T2_LCD(0xac)!=(uintptr_t)g_pi.fbmem || g_pi.stride!=1024 ||
-      T2_LCD(0xb0)!=0x04000403u || T2_LCD(0xb4)!=600) return -ENODEV;
-  spare=memalign(1024,1024*600);
+      T2_LCD(0xac)!=(uintptr_t)g_pi.fbmem || g_pi.stride!=g_panel_w ||
+      T2_LCD(0xb0)!=((g_panel_w<<16)|(g_panel_w+3u)) ||
+      T2_LCD(0xb4)!=g_panel_h) return -ENODEV;
+  spare=memalign(1024,g_panel_w*g_panel_h);
   if (!spare || (uintptr_t)spare<0xc0000000u ||
-      (uintptr_t)spare>0xc2000000u-1024*600)
+      (uintptr_t)spare>0xc2000000u-g_panel_w*g_panel_h)
     {
       free(spare);
       spare=NULL;
       return -ENOMEM;
     }
+  /* DMA fills only the viewport. Keep margins black on both pages. */
+  if (g_panel_w!=T2_WIDTH || g_panel_h!=T2_HEIGHT)
+    {
+      memset(spare,0,g_panel_w*g_panel_h);
+#ifdef CONFIG_ARMV7M_DCACHE
+      up_clean_dcache((uintptr_t)spare,(uintptr_t)spare+g_panel_w*g_panel_h);
+#endif
+    }
   original_page=T2_LCD(0xac);
   old_issue=T2_FMC_ISS;
   T2_FMC_ISS=old_issue|1u;
   __asm__ volatile("dsb sy" ::: "memory");
-  printf("LTDC full 1024x600 pages=%p,%p\n",g_pi.fbmem,(void *)spare);
+  printf("LTDC %ux%u pages=%p,%p\n",T2_WIDTH,T2_HEIGHT,g_pi.fbmem,(void *)spare);
   return 0;
 }
 static int wait_reload(void)
@@ -1208,15 +1216,18 @@ static int full_show(unsigned width,void (*ready)(void *),void *arg)
   if (T2_LCD(0x24)&3) ++stalls;
   if (wait_reload()<0) return -ETIMEDOUT;
   uint32_t *dst=T2_LCD(0xac)==original_page ? spare : (uint32_t *)g_pi.fbmem;
-  static uint32_t band[8*256] __attribute__((aligned(32)));
-  for (unsigned y=0;y<600;y+=8)
+  static uint32_t band[8*T2_WORDS] __attribute__((aligned(32)));
+  uint8_t *view=(uint8_t *)dst + (g_panel_h-T2_HEIGHT)/2*g_panel_w +
+                (g_panel_w-T2_WIDTH)/2;
+  for (unsigned y=0;y<T2_HEIGHT;y+=8)
     {
       t2_band(band,g_dma_lines,width,y,8);
 #if defined(CONFIG_ARMV7M_DCACHE) && !defined(CONFIG_ARMV7M_DCACHE_WRITETHROUGH)
       up_clean_dcache((uintptr_t)band,(uintptr_t)band+sizeof(band));
 #endif
       __asm__ volatile("dsb sy" ::: "memory");
-      if (stm32_dma2d_t2gen_copy_l8x2(band,dst+y*256,1024,1024,1024,8)<0)
+      if (stm32_dma2d_t2gen_copy_l8x2(band,view+y*g_panel_w,
+                                     T2_WIDTH,g_panel_w,T2_WIDTH,8)<0)
         return -EIO;
     }
   ready(arg);
@@ -1260,9 +1271,13 @@ static int framebuffer_init(const char *device)
   if (g_fd < 0) goto fail;
   if (ioctl(g_fd, FBIOGET_VIDEOINFO, (unsigned long)(uintptr_t)&vi) < 0 ||
       ioctl(g_fd, FBIOGET_PLANEINFO, (unsigned long)(uintptr_t)&g_pi) < 0 ||
-      vi.xres != OUT_W || vi.yres != OUT_H || g_pi.bpp != 8 ||
-      g_pi.stride < OUT_W || g_pi.fblen < g_pi.stride * OUT_H ||
+      vi.xres < T2_WIDTH || vi.yres < T2_HEIGHT || g_pi.bpp != 8 ||
+      !((vi.xres == 1024 && vi.yres == 600) ||
+        (vi.xres == 800 && vi.yres == 480)) ||
+      g_pi.stride < vi.xres || g_pi.fblen / g_pi.stride < vi.yres ||
       !g_pi.fbmem) goto fail;
+  g_panel_w=vi.xres;
+  g_panel_h=vi.yres;
 #ifdef CONFIG_STM32_DMA2D
   /* V0.38.6: SRAM1/SRAM2 form a contiguous 256 KiB heap region on
    * this board. The original 140 KiB memalign(32) allocation started at
@@ -1309,10 +1324,10 @@ static int framebuffer_init(const char *device)
 #ifdef CONFIG_STM32_LTDC_FB_DOUBLE_BUFFER
   /* The driver reserves two consecutive L8 scanout surfaces. Never assume
    * that the second surface exists when fblen reports only one frame. */
-  if (g_pi.stride <= SIZE_MAX / OUT_H &&
-      g_pi.fblen >= (size_t)g_pi.stride * OUT_H * 2u)
+  if (g_pi.stride <= SIZE_MAX / g_panel_h &&
+      g_pi.fblen >= (size_t)g_pi.stride * g_panel_h * 2u)
     {
-      g_v048_fb[1] = g_v048_fb[0] + g_pi.stride * OUT_H;
+      g_v048_fb[1] = g_v048_fb[0] + g_pi.stride * g_panel_h;
       /* V0.48c.1: disable unsafe pan path; preserve known-good DMA2D. */
       g_v048_double = false;
     }
@@ -1334,19 +1349,19 @@ static int framebuffer_init(const char *device)
 #endif
          );
   /* Clear only on initial setup; the active rectangle is fully overwritten. */
-  for (unsigned y=0; y<OUT_H; ++y)
-    memset((uint8_t *)g_pi.fbmem + y*g_pi.stride, 0, OUT_W);
+  for (unsigned y=0; y<g_panel_h; ++y)
+    memset((uint8_t *)g_pi.fbmem + y*g_pi.stride, 0, g_panel_w);
 #ifdef CONFIG_ARMV7M_DCACHE
   if (g_v048_double)
     {
-      for (unsigned y = 0; y < OUT_H; ++y)
-        memset(g_v048_fb[1] + y*g_pi.stride, 0, OUT_W);
+      for (unsigned y = 0; y < g_panel_h; ++y)
+        memset(g_v048_fb[1] + y*g_pi.stride, 0, g_panel_w);
     }
   up_clean_dcache((uintptr_t)g_pi.fbmem,
-                  (uintptr_t)g_pi.fbmem + g_pi.stride*OUT_H);
+                  (uintptr_t)g_pi.fbmem + g_pi.stride*g_panel_h);
   if (g_v048_double)
     up_clean_dcache((uintptr_t)g_v048_fb[1],
-                    (uintptr_t)g_v048_fb[1] + g_pi.stride*OUT_H);
+                    (uintptr_t)g_v048_fb[1] + g_pi.stride*g_panel_h);
 #endif
   return 0;
 fail:
@@ -1447,7 +1462,6 @@ int t2gen_render_paced(const char *device, void (*ready)(void *), void *arg)
   struct sprite_s sprites[80];
   unsigned h40=(v->reg[12]&1u)!=0u;
   unsigned src_w=h40?320u:256u;
-  unsigned ox=(OUT_W-src_w)/2u, oy=(OUT_H-SRC_H)/2u;
   unsigned cols=plane_size(v->reg[16]&3u);
   unsigned rows=plane_size((v->reg[16]>>4)&3u);
   unsigned nsp=read_sprites(v,sprites,h40?80u:64u,h40);
@@ -1481,6 +1495,7 @@ int t2gen_render_paced(const char *device, void (*ready)(void *), void *arg)
              g_render_attempts, errno);
       return -1;
     }
+  unsigned ox=(g_panel_w-src_w)/2u, oy=(g_panel_h-SRC_H)/2u;
 #if defined(CONFIG_STM32_LTDC_FB_DOUBLE_BUFFER) && defined(CONFIG_FB_SYNC)
   /* Do not touch the previous front buffer until the pending VBlank
    * transition has been confirmed. The 68000 has run between these calls. */
@@ -1517,7 +1532,7 @@ int t2gen_render_paced(const char *device, void (*ready)(void *), void *arg)
      )
     {
       for (unsigned y=oy; y<oy+SRC_H; ++y)
-        memset(g_v048_draw_fb+y*g_pi.stride,0,OUT_W);
+        memset(g_v048_draw_fb+y*g_pi.stride,0,g_panel_w);
     }
   g_last_w=src_w;
      if (!g_palette_valid || memcmp(g_last_cram,v->cram,sizeof(g_last_cram)) != 0)
@@ -1740,7 +1755,7 @@ int t2gen_render_paced(const char *device, void (*ready)(void *), void *arg)
 #endif
       g_v18_dma_cache_us += timestamp_us() - dma_start;
       uint64_t v18_copy_start = timestamp_us();
-      uint8_t *dest = g_v048_draw_fb + oy*g_pi.stride + (OUT_W-copy_w)/2;
+      uint8_t *dest = g_v048_draw_fb + oy*g_pi.stride + (g_panel_w-copy_w)/2;
       int rc0 = stm32_dma2d_t2gen_copy_l8x2(g_dma_lines, dest,
                          STAGE_STRIDE, g_pi.stride, copy_w, SRC_H);
       int rc1 = 0;
