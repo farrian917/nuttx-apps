@@ -152,6 +152,8 @@ unsigned long t2gen_v010_native_cmp_count(void)
 
 #include "m68kops.h"
 #include "m68kcpu.h"
+#include "../t2gen_wait.h"
+unsigned t2_wait_mask;
 
 /*
  * NuttX ARM headers redefine M68KI_REG_PC, M68KI_REG_SP and M68KI_REG_FP
@@ -1360,7 +1362,8 @@ void t2gen_v0384_table_snapshot(void)
     unsigned int i;
     if (!m68ki_instruction_jump_table) return;
     /* Allocate 512 KiB to force SDRAM region selection on this board. */
-    g_t2gen_v0384_original = (uintptr_t *)malloc(512u * 1024u);
+    if (!g_t2gen_v0384_original)
+        g_t2gen_v0384_original = (uintptr_t *)malloc(512u * 1024u);
     if (g_t2gen_v0384_original &&
         !((uintptr_t)g_t2gen_v0384_original >= 0xC0000000u &&
           (uintptr_t)g_t2gen_v0384_original <= 0xC1F80000u)) {
@@ -1481,7 +1484,9 @@ t2n_v018_next_instruction:
 			REG_PPC = M68KI_REG_PC;
 
 			/* Record previous D/A register state (in case of bus error) */
-			for (i = 15; i >= 0; i--){
+			/* The T2 bus adapter never raises BERR. Retain the full
+             * checkpoint for diagnostics and other bus adapters. */
+            if (!t2_wait_mask) for (i = 15; i >= 0; i--){
 				REG_DA_SAVE[i] = REG_DA[i];
 			}
 
@@ -2312,7 +2317,7 @@ t2n_v018_next_instruction:
                 m68ki_use_data_space();
                 m68ki_instr_hook(M68KI_REG_PC);
                 REG_PPC = M68KI_REG_PC;
-                for (j = 15; j >= 0; j--)
+                if (!t2_wait_mask) for (j = 15; j >= 0; j--)
                     REG_DA_SAVE[j] = REG_DA[j];
                 REG_IR = m68ki_read_imm_16();
                 t2gen_v0387_sample(REG_PPC, REG_IR);
@@ -2344,6 +2349,19 @@ t2n_v018_next_instruction:
                     T2GEN_V0384_CALL_HANDLER();
                 }
                 USE_CYCLES(CYC_INSTRUCTION[REG_IR]);
+#if !M68K_EMULATE_TRACE && !M68K_INSTRUCTION_HOOK && !M68K_EMULATE_PREFETCH
+                /* Only after a real taken branch. The checked CMP/TST
+                 * reads ordinary guest RAM, unchanged until an IRQ or
+                 * the next device update. Leave partial pairs to Musashi. */
+                if ((t2_wait_mask & (1u << which)) && REG_IR == expected &&
+                    M68KI_REG_PC == REG_PPC - 6u && GET_CYCLES() > 0)
+                {
+                    unsigned op = which == 0 ? 0xb279 : which == 1 ? 0xb079 : 0x4a79;
+                    int debit = t2_wait_cycles(GET_CYCLES(), CYC_INSTRUCTION[op],
+                                               CYC_INSTRUCTION[REG_IR]);
+                    USE_CYCLES(debit);
+                }
+#endif
             }
 #endif
 

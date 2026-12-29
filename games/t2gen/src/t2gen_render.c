@@ -1150,10 +1150,112 @@ static uint16_t g_last_cram[64];
 static bool g_palette_valid;
 static uint8_t g_red[64], g_green[64], g_blue[64];
 
+#include "t2gen_scan.h"
+#if defined(CONFIG_ARCH_CHIP_STM32H743XI) && defined(CONFIG_STM32_LTDC) && defined(CONFIG_STM32_DMA2D)
+#define T2_SCANOUT_GUARD 1
+#define T2_LCD(off) (*(volatile uint32_t *)(0x50001000u+(off)))
+#include "t2gen_scale.h"
+/* On the H743 use the original L8 surface plus a private SDRAM page.
+ * Limit outstanding FMC reads while scanning the full layer. */
+#define T2_FMC_ISS (*(volatile uint32_t *)0x51006008u)
+static uint32_t *spare;
+static bool restore_pending;
+static uint32_t old_issue,original_page;
+static unsigned flips,stalls;
+static int full_begin(void)
+{
+  if (spare) return restore_pending ? -ETIMEDOUT : 0;
+  if (g_v048_double || !g_dma_enabled || (T2_LCD(0x94)&7)!=5 ||
+      T2_LCD(0xac)!=(uintptr_t)g_pi.fbmem || g_pi.stride!=1024 ||
+      T2_LCD(0xb0)!=0x04000403u || T2_LCD(0xb4)!=600) return -ENODEV;
+  spare=memalign(1024,1024*600);
+  if (!spare || (uintptr_t)spare<0xc0000000u ||
+      (uintptr_t)spare>0xc2000000u-1024*600)
+    {
+      free(spare);
+      spare=NULL;
+      return -ENOMEM;
+    }
+  original_page=T2_LCD(0xac);
+  old_issue=T2_FMC_ISS;
+  T2_FMC_ISS=old_issue|1u;
+  __asm__ volatile("dsb sy" ::: "memory");
+  printf("LTDC full 1024x600 pages=%p,%p\n",g_pi.fbmem,(void *)spare);
+  return 0;
+}
+static int wait_reload(void)
+{
+  for (unsigned i=0;i<40 && (T2_LCD(0x24)&3);i++) usleep(1000);
+  return (T2_LCD(0x24)&3) ? -ETIMEDOUT : 0;
+}
+static void full_end(void)
+{
+  if (!spare) return;
+  int rc=wait_reload();
+  if (!rc)
+    {
+      T2_LCD(0xac)=original_page;
+      T2_LCD(0x24)=2;
+      rc=wait_reload();
+    }
+  if (!restore_pending) T2_FMC_ISS=old_issue;
+  restore_pending=rc!=0;
+  if (!rc) { free(spare); spare=NULL; }
+  else printf("LTDC restore timeout: holding scanout page\n");
+}
+static int full_show(unsigned width,void (*ready)(void *),void *arg)
+{
+  if (T2_LCD(0x24)&3) ++stalls;
+  if (wait_reload()<0) return -ETIMEDOUT;
+  uint32_t *dst=T2_LCD(0xac)==original_page ? spare : (uint32_t *)g_pi.fbmem;
+  static uint32_t band[8*256] __attribute__((aligned(32)));
+  for (unsigned y=0;y<600;y+=8)
+    {
+      t2_band(band,g_dma_lines,width,y,8);
+#if defined(CONFIG_ARMV7M_DCACHE) && !defined(CONFIG_ARMV7M_DCACHE_WRITETHROUGH)
+      up_clean_dcache((uintptr_t)band,(uintptr_t)band+sizeof(band));
+#endif
+      __asm__ volatile("dsb sy" ::: "memory");
+      if (stm32_dma2d_t2gen_copy_l8x2(band,dst+y*256,1024,1024,1024,8)<0)
+        return -EIO;
+    }
+  ready(arg);
+  T2_LCD(0xac)=(uintptr_t)dst;
+  T2_LCD(0x24)=2; /* next vertical blank */
+  ++flips;
+  return 0;
+}
+#endif
+
+/* NuttX closes task descriptors at exit but retains app globals. */
+void t2gen_render_close(void)
+{
+#ifdef T2_SCANOUT_GUARD
+  full_end();
+#endif
+  if (g_fd >= 0) close(g_fd);
+  g_fd=-1;
+  g_palette_valid=false;
+  g_view=0;
+#ifdef CONFIG_STM32_DMA2D
+  free(g_dma_lines);
+  g_dma_lines=NULL;
+  g_dma_enabled=false;
+#endif
+}
+
 static int framebuffer_init(const char *device)
 {
   struct fb_videoinfo_s vi;
   if (g_fd >= 0) return 0;
+#ifdef T2_SCANOUT_GUARD
+  /* Retry a previous launch's restore before touching either page. */
+  if (restore_pending)
+    {
+      full_end();
+      if (restore_pending) return -ETIMEDOUT;
+    }
+#endif
   g_fd = open(device, O_RDWR);
   if (g_fd < 0) goto fail;
   if (ioctl(g_fd, FBIOGET_VIDEOINFO, (unsigned long)(uintptr_t)&vi) < 0 ||
@@ -1249,6 +1351,9 @@ static int framebuffer_init(const char *device)
   return 0;
 fail:
   printf("T2GEN V9.1: framebuffer init failed errno=%d\n", errno);
+#ifdef T2_SCANOUT_GUARD
+  full_end();
+#endif
   if (g_fd >= 0) close(g_fd);
   g_fd=-1;
   return -1;
@@ -1321,6 +1426,19 @@ static void sprite_scanline(const struct t2gen_vdp_s *v,
 
 int t2gen_render_snapshot(const char *device)
 {
+  return t2gen_render_paced(device, NULL, NULL);
+}
+
+void t2gen_scan_report(void)
+{
+#ifdef T2_SCANOUT_GUARD
+  printf("LTDC flips=%u waits=%u fifo_flag=%u\n",flips,stalls,(unsigned)(T2_LCD(0x38)&2));
+  flips=stalls=0;
+#endif
+}
+
+int t2gen_render_paced(const char *device, void (*ready)(void *), void *arg)
+{
   const struct t2gen_vdp_s *v=t2gen_vdp_state();
   ++g_render_attempts;
   if (g_render_attempts <= 1u)
@@ -1391,7 +1509,12 @@ int t2gen_render_snapshot(const char *device)
     printf("T2GEN V9.8.2: cache=%p ready=%u epoch=%u\n",
            g_tile_cache, (unsigned)g_cache_ready, (unsigned)g_cache_reset_serial);
   /* H32/H40 mode transitions leave the former centered rectangle behind. */
-  if (g_last_w && g_last_w!=src_w)
+  bool resize=g_last_w && g_last_w!=src_w;
+  if (resize
+#ifdef CONFIG_STM32_DMA2D
+      && !g_dma_enabled
+#endif
+     )
     {
       for (unsigned y=oy; y<oy+SRC_H; ++y)
         memset(g_v048_draw_fb+y*g_pi.stride,0,OUT_W);
@@ -1419,10 +1542,13 @@ int t2gen_render_snapshot(const char *device)
        memcpy(g_last_cram,v->cram,sizeof(g_last_cram));
        g_palette_valid=true;
      }
+#ifdef T2_SCANOUT_GUARD
+  if (ready && full_begin()<0) return -ENODEV;
+#endif
 /* Cache the signed scroll values and screen-space Y for each scanline. */
   for (unsigned y=0;y<SRC_H;++y)
     {
-      uint64_t v18_t = timestamp_us();
+      uint64_t v18_t = (ready ? 0 : timestamp_us());
       uint8_t visible[20];
       unsigned count=0;
       for (unsigned i=0;i<nsp;++i)
@@ -1447,8 +1573,8 @@ int t2gen_render_snapshot(const char *device)
           sprite_lo = sprite_lo_storage;
           sprite_hi = sprite_hi_storage;
         }
-      g_v18_sprite_us += timestamp_us() - v18_t;
-      v18_t = timestamp_us();
+      g_v18_sprite_us += (ready ? 0 : timestamp_us()) - v18_t;
+      v18_t = (ready ? 0 : timestamp_us());
       int hs_a=hscroll(v,0,y), hs_b=hscroll(v,1,y);
       uint8_t *r0=g_v048_draw_fb+(oy+y)*g_pi.stride+ox;
       uint8_t *r1=r0+g_pi.stride;
@@ -1474,7 +1600,7 @@ int t2gen_render_snapshot(const char *device)
               /* V0.44: record fused composition as background time.
                * Previous conditional accidentally skipped profiling
                * whenever DMA2D was enabled. */
-              g_v18_bg_us += timestamp_us() - v18_t;
+              g_v18_bg_us += (ready ? 0 : timestamp_us()) - v18_t;
               continue;
             }
         }
@@ -1497,8 +1623,8 @@ int t2gen_render_snapshot(const char *device)
           background_scanline(v, 1u, y, src_w, cols, rows, hs_b,
                               scroll_b, b_plane);
         }
-      g_v18_bg_us += timestamp_us() - v18_t;
-      v18_t = timestamp_us();
+      g_v18_bg_us += (ready ? 0 : timestamp_us()) - v18_t;
+      v18_t = (ready ? 0 : timestamp_us());
       /* V15: derive the enabled window region once per scanline, rather
        * than evaluating the register geometry for every source pixel. */
       unsigned hx = (v->reg[17] & 31u) * 16u;
@@ -1519,8 +1645,8 @@ int t2gen_render_snapshot(const char *device)
           window_scanline(v, y, wx0, wx1, h40,
                           a_plane);
         }
-      g_v18_window_us += timestamp_us() - v18_t;
-      v18_t = timestamp_us();
+      g_v18_window_us += (ready ? 0 : timestamp_us()) - v18_t;
+      v18_t = (ready ? 0 : timestamp_us());
       /* V17: both the DMA staging buffer and LTDC L8 framebuffer have
        * even-aligned pixel starts. Each source pixel becomes one packed
        * 16-bit store (two identical L8 palette indices). This avoids
@@ -1552,7 +1678,7 @@ int t2gen_render_snapshot(const char *device)
               sprite_pixels += (slo != 0u || shi != 0u);
               dst0[x] = color;
             }
-          g_v18_mix_us += timestamp_us() - v18_t;
+          g_v18_mix_us += (ready ? 0 : timestamp_us()) - v18_t;
           continue;
         }
       /* Diagnostic modes retain the original straightforward mixer. */
@@ -1583,12 +1709,30 @@ int t2gen_render_snapshot(const char *device)
           if (color) ++nonzero;
           dst0[x] = color;
         }
-      g_v18_mix_us += timestamp_us() - v18_t;
+      g_v18_mix_us += (ready ? 0 : timestamp_us()) - v18_t;
     }
 #ifdef CONFIG_STM32_DMA2D
   if (g_dma_enabled)
     {
       g_compose_us += timestamp_us() - compose_start;
+#ifdef T2_SCANOUT_GUARD
+      if (ready) return full_show(src_w,ready,arg);
+#endif
+      /* Clear the side margins in staging, never on the live layer. */
+      unsigned copy_w=src_w;
+      if (resize && src_w<STAGE_STRIDE)
+        {
+          unsigned pad=(STAGE_STRIDE-src_w)/2;
+          for (unsigned y=0;y<SRC_H;y++)
+            {
+              uint8_t *row=g_dma_lines+y*STAGE_STRIDE;
+              memmove(row+pad,row,src_w);
+              memset(row,0,pad);
+              memset(row+pad+src_w,0,pad);
+            }
+          copy_w=STAGE_STRIDE;
+        }
+      if (ready) ready(arg);
       uint64_t dma_start = timestamp_us();
 #ifdef CONFIG_ARMV7M_DCACHE
       up_clean_dcache((uintptr_t)g_dma_lines,
@@ -1596,12 +1740,9 @@ int t2gen_render_snapshot(const char *device)
 #endif
       g_v18_dma_cache_us += timestamp_us() - dma_start;
       uint64_t v18_copy_start = timestamp_us();
-      uint8_t *dest = g_v048_draw_fb + oy*g_pi.stride + ox;
-      /* DMA2D helper copies byte pairs as RGB565 words without conversion.
-       * One native-resolution 320/256 x 224 transfer, no scaling.
-       * Source and destination offsets/strides are even. */
+      uint8_t *dest = g_v048_draw_fb + oy*g_pi.stride + (OUT_W-copy_w)/2;
       int rc0 = stm32_dma2d_t2gen_copy_l8x2(g_dma_lines, dest,
-                         STAGE_STRIDE, g_pi.stride, src_w, SRC_H);
+                         STAGE_STRIDE, g_pi.stride, copy_w, SRC_H);
       int rc1 = 0;
       g_v18_dma_copy_us += timestamp_us() - v18_copy_start;
       uint32_t dma_elapsed = (uint32_t)(timestamp_us() - dma_start);
@@ -1675,7 +1816,7 @@ int t2gen_render_snapshot(const char *device)
                (g_v048_wait_count ? g_v048_wait_count : 1u)),
              (unsigned long long)g_v048_wait_max_us);
     }
-  if (g_render_calls==1u || (g_render_calls%512u)==0u)
+  if (g_render_calls==1u)
     printf("T2GEN V9.1: render=%u mode=%s view=%u sprites=%u "
            "sprite_pixels=%u nonzero=%u plane=%ux%u "
            "A=%04lx B=%04lx SAT=%04lx WIN=%04lx R17=%02x R18=%02x H=%04x V=%04x\n",

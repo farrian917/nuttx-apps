@@ -65,7 +65,7 @@ static void xbox_open(void)
 #ifdef T2GEN_V040_NO_XBOX
   g_xbox_fd = -1;
   g_buttons = 0;
-  printf("T2GEN V0.40: Xbox disabled for benchmark\n");
+  printf("T2GEN: Xbox disabled by config; serial controls available in play\n");
   return;
 #endif
   g_xbox_fd = open("/dev/xboxa", O_RDONLY | O_NONBLOCK);
@@ -1073,10 +1073,180 @@ static void t2gen_v05_ram_words(uint32_t frame)
 }
 #endif
 
+#include <time.h>
+#include <poll.h>
+#include "t2gen_pace.h"
+#include "t2gen_wait.h"
+
+static bool g_bench30;
+static bool now30(uint64_t *now)
+{
+  struct timespec t;
+  if(clock_gettime(CLOCK_MONOTONIC,&t)<0)return false;
+  *now=(uint64_t)t.tv_sec*1000000u+t.tv_nsec/1000u;
+  return true;
+}
+
+/* Same ROM boot/start sequence as the host trace. After the intro,
+ * alternate movement, attacks and idle. No state injection. */
+static uint8_t bench_pad(unsigned f)
+{
+  static const uint8_t sequence[]={8,24,8,40,4,36,64,2,1,0};
+  if(f>=1700)return sequence[((f-1700)/40)%10];
+  return f>=90 && f<800 && f%45<5 ? PAD_START : 0;
+}
+
+struct serial_pad { uint8_t direction,action,hold; };
+static bool serial_input(struct serial_pad *pad)
+{
+  struct pollfd fd={.fd=STDIN_FILENO,.events=POLLIN};
+  int rc=poll(&fd,1,0);
+  /* Serial is polled only when no Xbox controller is available. */
+  if(rc<0 && errno!=EINTR && errno!=EAGAIN)return true;
+  if(rc>0 && (fd.revents&(POLLHUP|POLLERR|POLLNVAL)))return true;
+  if(rc>0 && (fd.revents&POLLIN))
+    {
+      uint8_t key;
+      ssize_t n=read(STDIN_FILENO,&key,1);
+      if(n==0 || (n<0 && errno!=EINTR && errno!=EAGAIN &&
+                  errno!=EWOULDBLOCK))return true;
+      if(n==1)
+        {
+          if(key>='A' && key<='Z')key+='a'-'A';
+          switch(key)
+            {
+              case 'q':return true;
+              case 'a':pad->direction=PAD_LEFT;break;
+              case 'd':pad->direction=PAD_RIGHT;break;
+              case 's':pad->direction=0;break;
+              case 'w':pad->action=PAD_UP;pad->hold=6;break;
+              case 'v':pad->action=PAD_DOWN;pad->hold=6;break;
+              case 'z':pad->action=PAD_A;pad->hold=6;break;
+              case 'x':pad->action=PAD_B;pad->hold=6;break;
+              case 'c':pad->action=PAD_C;pad->hold=6;break;
+              case 'p':pad->action=PAD_START;pad->hold=5;break;
+            }
+        }
+    }
+  g_buttons=pad->direction;
+  if(pad->hold){pad->hold--;g_buttons|=pad->action;}
+  return false;
+}
+
+struct ready30 { struct t2_pace clock; uint64_t ready,wait; bool failed; };
+static void present30(void *arg)
+{
+  struct ready30 *p=arg;
+  uint64_t now;
+  if(!now30(&now)){p->failed=true;return;}
+  p->ready=now;
+  while(now<p->clock.deadline)
+    {
+      unsigned left=(unsigned)(p->clock.deadline-now);
+      if(left>1000)usleep(left-1000);
+      if(!now30(&now)){p->failed=true;return;}
+    }
+  p->wait=now-p->ready;
+}
+
+/* Pace pairs of VBlanks, not the instruction dispatcher. No skipped
+ * guest scanlines, interrupts or game updates when the board is late. */
+static void play30(const char *fb)
+{
+  struct ready30 gate={0};
+  struct serial_pad pad={0};
+  unsigned line=0,held=0,late=0,worst=0,fail=0,drawn=0,over=0;
+  unsigned maxgap=0,mingap=~0u;
+  uint32_t carry=0;
+  uint64_t before,after,start,last,render=0,work=0,begin;
+  printf("T2GEN M30 %s: P start, A/D move S stop W/V up/down Z/X/C actions Q quit\n",
+         g_bench30?"bench":"play");
+  t2_wait_mask=0;
+  for(unsigned i=0;i<3;i++)
+    if(t2_wait_valid(g.rom,g.romlen,i))t2_wait_mask|=1u<<i;
+  t2gen_vdp_set_scanline(0);
+  g_pad_frame=0;
+  if(!now30(&start))goto clock_error;
+  begin=last=gate.clock.deadline=start;
+  for(;;)
+    {
+      int cycles=m68k_execute(488);
+      if(cycles<=0){printf("M30 CPU stalled\n");goto out;}
+      carry+=(unsigned)cycles;
+      while(carry>=488)
+        {
+          carry-=488;
+          if(++line==262)line=0;
+          t2gen_vdp_set_scanline(line);
+          if(line==224)
+            {
+              if(t2_draw(1,g_pad_frame,2))
+                {
+                  t2_advance(&gate.clock);
+                  gate.ready=0;
+                  if(!now30(&before))goto clock_error;
+                  if(t2gen_render_paced(fb,present30,&gate)<0){fail++;goto out;}
+                  if(!gate.failed && !gate.ready)present30(&gate); /* direct CPU output */
+                  if(gate.failed || !now30(&after))goto clock_error;
+                  render+=after-before-gate.wait;drawn++;
+                  unsigned cost=(unsigned)(after-begin-gate.wait);
+                  work+=cost;
+                  if(cost>worst)worst=cost;
+                  if(cost>33334)over++;
+                  if(drawn>1){unsigned gap=(unsigned)(after-last);
+                    if(gap>maxgap)maxgap=gap;
+                    if(gap<mingap)mingap=gap;}
+                  last=after;
+                  if(gate.ready>gate.clock.deadline)late++;
+                  if(gate.ready>gate.clock.deadline+33334)gate.clock.deadline=gate.ready;
+                  begin=after;
+                }
+              if(t2gen_vdp_irq_enabled()){m68k_set_irq(6);t2gen_vdp_note_irq();}
+            }
+          else if(line==225)m68k_set_irq(0);
+          else if(line==0)
+            {
+              ++g_pad_frame;
+              if(g_bench30)g_buttons=bench_pad(g_pad_frame);
+              else {
+                if(g_xbox_fd<0){if(serial_input(&pad))goto out;}
+                else xbox_poll();
+                const unsigned quit=PAD_START|PAD_A|PAD_B|PAD_C;
+                held=(g_buttons&quit)==quit?held+1:0;
+                if(held>=120)goto out;
+              }
+              if(g_bench30 && (g_pad_frame==1700 || g_pad_frame==2900))
+                {
+                  t2gen_scan_report();
+                  if(!now30(&after))goto clock_error;
+                  printf("M30 f=%lu ms=%lu shown=%u errors=%u over=%u late=%u peak=%u avg=%lu render=%lu gap=%u..%u actor=%u x=%u hp=%u pc=%lx\n",
+                    (unsigned long)g_pad_frame,(unsigned long)((after-start)/1000),drawn,fail,over,late,worst,
+                    (unsigned long)(work/drawn),(unsigned long)(render/drawn),mingap,maxgap,
+                    g.ram[0x2bbb],g.ram[0x2bc1]+256*g.ram[0x2bc2],g.ram[0x2bd6],(unsigned long)m68k_get_reg(NULL,M68K_REG_PC));
+                  if(g_pad_frame==2900)goto out;
+                  work=render=drawn=over=late=worst=maxgap=0;mingap=~0u;
+                  if(!now30(&start))goto clock_error;
+                  gate.clock.fraction=0;last=begin=gate.clock.deadline=start;
+                }
+            }
+        }
+    }
+clock_error:
+  fail++;
+  printf("M30 monotonic clock failed\n");
+out:
+  t2_wait_mask=0;
+  m68k_set_irq(0);
+  if (!g_bench30) t2gen_scan_report();
+  printf("M30 exit frame=%lu shown=%u errors=%u late=%u\n",(unsigned long)g_pad_frame,drawn,fail,late);
+  if(g_xbox_fd>=0){close(g_xbox_fd);g_xbox_fd=-1;}
+}
+
 static bool g_v029_gameplay;
 void t2gen_musashi_set_gameplay(int enabled)
 {
   g_v029_gameplay = enabled != 0;
+  g_bench30 = enabled == 2;
 }
 
 void t2gen_musashi_probe(const uint8_t *rom,size_t len, const char *fbdev) {
@@ -1138,8 +1308,9 @@ t2gen_vdp_set_dma_reader(genesis_dma_read16);
   printf("T2GEN V0.38.11 PAIRED_CONFIG: enabled=0 (enable CONFIG_GAMES_T2GEN_V015_PAIRED_SYNC)\n");
 #endif
 m68k_init();
-  t2gen_v0384_table_snapshot();
+  if (!g_v029_gameplay) t2gen_v0384_table_snapshot();
 m68k_set_cpu_type(M68K_CPU_TYPE_68000);
+g_pad_frame=g_pad_reads=0;g_pad_data=g_pad_ctrl=0x40;g_buttons=0;
 xbox_open();
 m68k_pulse_reset();
 #ifdef CONFIG_GAMES_T2GEN_V05_TARGET_TRACE
@@ -1177,6 +1348,14 @@ m68k_pulse_reset();
  printf("T2GEN V4: Musashi reset PC=%06lx SP=%08lx\n",
   (unsigned long)m68k_get_reg(NULL,M68K_REG_PC),
   (unsigned long)m68k_get_reg(NULL,M68K_REG_SP));
+ if(g_v029_gameplay && fbdev)
+   {
+     t2gen_render_set_view(0);
+     play30(fbdev);
+     free(g.ram);
+     g.ram=NULL;
+     return;
+   }
  /* V8.4 diagnostic: approximate NTSC scanline timing (488 68K cycles
   * per scanline, 262 lines). Use a bounded run and keep IRQs conservative.
   * Interrupt line is asserted at VBlank and deasserted after a short

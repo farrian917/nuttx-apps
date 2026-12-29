@@ -145,7 +145,7 @@ int t2gen_main(int argc, char **argv)
     }
   if (argc < 2 || argc > 5)
     {
-      printf("Usage: t2gen ROM [ /dev/fb0 | none [ play | view:0-5 | bench_repeats:40-1000 [ bench_repeats:2-1000 ] ] ]\n");
+      printf("Usage: t2gen ROM [ /dev/fb0 | none [ play | bench30 | view:0-5 | bench_repeats:40-1000 [ bench_repeats:2-1000 ] ] ]\n");
       return 1;
     }
   int fd = open(argv[1], O_RDONLY);
@@ -230,7 +230,7 @@ int t2gen_main(int argc, char **argv)
    */
   unsigned bench_repeats = 0;
   bool gameplay = false;
-  if (argc >= 4 && strcmp(argv[3], "play") == 0)
+  if (argc >= 4 && (!strcmp(argv[3], "play") || !strcmp(argv[3], "bench30")))
     {
       if (argc != 4 || argc < 3 || strcmp(argv[2], "none") == 0)
         {
@@ -284,7 +284,7 @@ int t2gen_main(int argc, char **argv)
     }
   printf("T2GEN V21.1: view/benchmark parsed; bench_repeats=%u\n",
          bench_repeats);
-  t2gen_musashi_set_gameplay(gameplay);
+  t2gen_musashi_set_gameplay(gameplay && !strcmp(argv[3], "bench30") ? 2 : gameplay);
   t2gen_musashi_probe(rom, len, argc >= 3 ? argv[2] : NULL);
 #else
   t2gen_boot_probe(rom, len);
@@ -303,6 +303,9 @@ int t2gen_main(int argc, char **argv)
 #endif
     }
 
+#ifdef CONFIG_GAMES_T2GEN_MUSASHI
+  t2gen_render_close();
+#endif
   free(rom);
   return 0;
 }

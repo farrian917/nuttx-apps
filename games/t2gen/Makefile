@@ -5,6 +5,8 @@ STACKSIZE = $(CONFIG_GAMES_T2GEN_STACKSIZE)
 MODULE = $(CONFIG_GAMES_T2GEN)
 MAINSRC = src/t2gen_main.c
 ifeq ($(CONFIG_GAMES_T2GEN_MUSASHI),y)
+# Local to this app, including the Musashi opcode handlers.
+CFLAGS += -O2 -fno-strict-aliasing -mno-unaligned-access
 CSRCS = src/t2gen_musashi.c src/t2gen_vdp.c src/t2gen_render.c src/musashi/m68kcpu.c src/musashi/m68kops.c
 CFLAGS += -I$(APPDIR)/games/t2gen/src/musashi
 CFLAGS += -DCONFIG_GAMES_T2GEN_V040_RENDER_DIVIDER=$(CONFIG_GAMES_T2GEN_V040_RENDER_DIVIDER)
