@@ -1,4 +1,5 @@
 #include "draw.h"
+#include "ce_copy.h"
 
 #include <string.h>
 
@@ -314,7 +315,7 @@ void bufferOutline(unsigned char* buf, int width, int height, int pitch, int col
 void srcCopy(unsigned char* dest, int destPitch, unsigned char* src, int srcPitch, int width, int height)
 {
     for (int y = 0; y < height; y++) {
-        memcpy(dest, src, width);
+        ce_memcpy(dest, src, width);
         dest += destPitch;
         src += srcPitch;
     }

@@ -1,4 +1,5 @@
 #include "map.h"
+#include "ce_copy.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -683,7 +684,7 @@ int mapScroll(int dx, int dy)
     }
 
     for (int y = 0; y < height; y++) {
-        memmove(dest, src, width);
+        ce_memmove(dest, src, width);
         dest += step;
         src += step;
     }
