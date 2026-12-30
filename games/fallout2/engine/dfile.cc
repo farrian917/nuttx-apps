@@ -50,7 +50,16 @@ DBase* dbaseOpen(const char* filePath)
 {
     assert(filePath); // "filename", "dfile.c", 74
 
-    FILE* stream = compat_fopen(filePath, "rb");
+    // Resolve the archive once. NuttX FAT long names can be case-sensitive,
+    // but independent entry streams normally reopen the same native path.
+    char nativePath[COMPAT_MAX_PATH];
+    if (strlen(filePath) >= sizeof(nativePath)) {
+        return nullptr;
+    }
+    strcpy(nativePath, filePath);
+    compat_windows_path_to_native(nativePath);
+    compat_resolve_path(nativePath);
+    FILE* stream = fopen(nativePath, "rb");
     if (stream == nullptr) {
         return nullptr;
     }
@@ -145,7 +154,10 @@ DBase* dbaseOpen(const char* filePath)
         goto err;
     }
 
-    dbase->path = compat_strdup(filePath);
+    dbase->path = compat_strdup(nativePath);
+    if (dbase->path == nullptr) {
+        goto err;
+    }
     dbase->dataOffset = fileSize - dbaseDataSize;
 
     dbase->indexOwner = stream;
@@ -682,7 +694,11 @@ static DFile* dfileOpenInternal(DBase* dbase, const char* filePath, const char* 
     dfile->entry = entry;
 
     // Open stream to .DAT file.
-    dfile->stream = compat_fopen(dbase->path, "rb");
+    dfile->stream = fopen(dbase->path, "rb");
+    if (dfile->stream == nullptr) {
+        // Retry with case resolution if the archive spelling changed.
+        dfile->stream = compat_fopen(dbase->path, "rb");
+    }
     if (dfile->stream == nullptr) {
         goto err;
     }
