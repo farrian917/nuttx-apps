@@ -1,0 +1,149 @@
+/* One NSH entry point. Keep the emulator exclusively owned across the
+ * browser and the game, including framebuffer cleanup.
+ */
+#include <nuttx/config.h>
+#include <dirent.h>
+#include <errno.h>
+#include <limits.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/stat.h>
+#include <sys/mount.h>
+#include <sys/statfs.h>
+#ifdef __linux__
+#  include <linux/magic.h>
+#endif
+#include "genesis_launch.h"
+
+#define LIBRARY "/mnt/sega"
+
+static int mount_card(void)
+{
+  struct statfs fs;
+  if (statfs("/mnt", &fs) == 0 && fs.f_type == MSDOS_SUPER_MAGIC)
+    return 0;
+  if (mkdir("/mnt", 0755) < 0 && errno != EEXIST) return -1;
+  if (mount("/dev/mmcsd0p0", "/mnt", "vfat", 0, NULL) < 0 && errno != EBUSY)
+    return -1;
+  return 0;
+}
+
+static int by_name(const void *a, const void *b)
+{
+  return strcasecmp(*(const char *const *)a, *(const char *const *)b);
+}
+
+static int browse(bool start_held)
+{
+  int result = 1;
+  const char *folder = LIBRARY;
+  DIR *dir = opendir(folder);
+  if (!dir && errno == ENOENT)
+    {
+      /* Existing cards have cartridges in the root. */
+      folder = "/mnt";
+      dir = opendir(folder);
+    }
+  if (!dir)
+    {
+      printf("Genesis: cannot open %s (errno=%d)\n", folder, errno);
+      return 1;
+    }
+
+  const char **names = NULL;
+  size_t count = 0;
+  size_t capacity = 0;
+  char path[PATH_MAX];
+  for (;;)
+    {
+      errno = 0;
+      struct dirent *entry = readdir(dir);
+      if (!entry)
+        {
+          if (errno && errno != ENOENT)
+            {
+              printf("Genesis: directory read failed (%d)\n", errno);
+              goto done;
+            }
+          break;
+        }
+      const char *name = entry->d_name;
+      const char *ext = strrchr(name, '.');
+      if (*name == '.' || !ext || (strcasecmp(ext, ".gen") &&
+          strcasecmp(ext, ".md") && strcasecmp(ext, ".bin"))) continue;
+      if (strpbrk(name, "\r\n\033/")) continue;
+      int n = snprintf(path, sizeof path, "%s/%s", folder, name);
+      if (n < 0 || (size_t)n >= sizeof path || !genesis_candidate(path))
+        continue;
+      if (count == capacity)
+        {
+          if (capacity > INT_MAX / (2 * sizeof *names)) goto no_memory;
+          capacity = capacity ? capacity * 2 : 16;
+          const char **more = realloc(names, capacity * sizeof *names);
+          if (!more) goto no_memory;
+          names = more;
+        }
+      names[count] = strdup(name);
+      if (!names[count]) goto no_memory;
+      count++;
+    }
+  closedir(dir);
+  dir = NULL;
+  if (!count)
+    {
+      puts("Genesis: put raw .gen, .md or .bin games in " LIBRARY);
+      goto done;
+    }
+  qsort(names, count, sizeof *names, by_name);
+  for (;;)
+    {
+      int pick = genesis_menu(names, count, start_held);
+      if (pick < -1)
+        {
+          puts("Genesis: menu input lost");
+          goto done;
+        }
+      if (pick < 0 || (size_t)pick >= count) break;
+      snprintf(path, sizeof path, "%s/%s", folder, names[pick]);
+      int rc = genesis_launch(path);
+      start_held = rc == GENESIS_RETURN_MENU;
+      if (rc && !start_held) puts("Genesis: game failed; returning to menu");
+    }
+  result = 0;
+  goto done;
+no_memory:
+  puts("Genesis: not enough memory for game list");
+done:
+  if (dir) closedir(dir);
+  while (count) free((void *)names[--count]);
+  free(names);
+  return result;
+}
+
+int sega_main(int argc, char **argv)
+{
+  static bool running;
+  int result = 1;
+  if (__atomic_test_and_set(&running, __ATOMIC_ACQUIRE)) return -EBUSY;
+  if (argc != 1 && (argc != 2 || argv[1][0] != '/'))
+    puts("Usage: sega [absolute-ROM-path]");
+  else if ((argc == 1 || !strncmp(argv[1], "/mnt/", 5)) && mount_card() < 0)
+    printf("Genesis: SD mount failed (errno=%d)\n", errno);
+  else
+    {
+      result = argc == 1 ? browse(false) : genesis_launch(argv[1]);
+      if (result == GENESIS_RETURN_MENU)
+        {
+          if (mount_card() < 0)
+            {
+              printf("Genesis: SD mount failed (errno=%d)\n", errno);
+              result = 1;
+            }
+          else result = browse(true);
+        }
+    }
+  __atomic_clear(&running, __ATOMIC_RELEASE);
+  return result;
+}

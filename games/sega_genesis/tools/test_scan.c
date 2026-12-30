@@ -1,6 +1,6 @@
 #include <assert.h>
 #include <stdio.h>
-#include "t2gen_scan.h"
+#include "genesis_scan.h"
 int main(void)
 {
   struct t2_window original={0x04a000a1,0x026f0018,0xc1cb5000,0x04000403,600};

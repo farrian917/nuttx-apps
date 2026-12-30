@@ -1,3 +1,0 @@
-ifneq ($(CONFIG_GAMES_DUNE2),)
-CONFIGURED_APPS += $(APPDIR)/games/sega_genesis/dune2
-endif

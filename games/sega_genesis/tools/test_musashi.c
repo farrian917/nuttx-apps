@@ -3,7 +3,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include "m68k.h"
-#include "t2gen_slice.h"
+#include "genesis_slice.h"
 
 static unsigned char rom[0xb000];
 static unsigned value;

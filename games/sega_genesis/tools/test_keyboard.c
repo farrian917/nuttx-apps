@@ -3,7 +3,9 @@
 #include <stdint.h>
 #include <assert.h>
 #include <nuttx/input/keyboard.h>
-#include "t2gen_musashi.c"
+#include "genesis_musashi.c"
+static unsigned cycles;
+void genesis_cycle_resolution(void) { cycles++; }
 
 static struct keyboard_event_s queue[32];
 static unsigned count, pos;
@@ -35,6 +37,20 @@ static void send_key(unsigned type, unsigned code)
 int main(void)
 {
   struct usb_pad pad = {.fd = 42};
+  send_key(KEYBOARD_PRESS,'r');
+  send_key(KEYBOARD_PRESS,'r');
+  send_key(KEYBOARD_RELEASE,'r');
+  assert(!usb_poll(&pad) && cycles==1 && !g_buttons);
+  struct start_hold hold={0};
+  send_key(KEYBOARD_PRESS,'\n');
+  assert(!usb_poll(&pad) && g_buttons==PAD_START);
+  assert(!start_menu(&hold,g_buttons,0));
+  assert(!start_menu(&hold,g_buttons,2999999));
+  send_key(KEYBOARD_RELEASE,'\n');
+  assert(!usb_poll(&pad) && !start_menu(&hold,g_buttons,3000000));
+  assert(!start_menu(&hold,PAD_START,5000000000ull));
+  assert(!start_menu(&hold,PAD_START,5002999999ull));
+  assert(start_menu(&hold,PAD_START,5003000000ull));
   unsigned keys[] = {'w', 'S', 'a', 'd', 'Z', 'x', 'C', '\n'};
   for (unsigned i = 0; i < 8; i++)
     {

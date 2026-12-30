@@ -1,6 +1,6 @@
 #include <assert.h>
 #include <stdio.h>
-#include "t2gen_pace.h"
+#include "genesis_pace.h"
 int main(void)
 {
   struct t2_pace p={0};

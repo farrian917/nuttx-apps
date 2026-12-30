@@ -1,3 +1,0 @@
-ifneq ($(CONFIG_GAMES_T2GEN),)
-CONFIGURED_APPS += $(APPDIR)/games/sega_genesis/t2gen
-endif

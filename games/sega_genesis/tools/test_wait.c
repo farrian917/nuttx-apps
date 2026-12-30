@@ -1,6 +1,6 @@
 #include <assert.h>
 #include <stdio.h>
-#include "t2gen_wait.h"
+#include "genesis_wait.h"
 int main(void)
 {
   static unsigned char rom[0xb000];

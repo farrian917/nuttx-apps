@@ -9,27 +9,44 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/stat.h>
-#include <sys/mount.h>
-#include <sys/statfs.h>
-#ifdef __linux__
-#  include <linux/magic.h>
-#endif
 #include "genesis_launch.h"
-#include "t2gen_vdp.h"
-#include "t2gen_musashi.h"
-#include "t2gen_render.h"
+#include "genesis_vdp.h"
+#include "genesis_musashi.h"
+#include "genesis_render.h"
 
 const struct genesis_profile *genesis_active;
+
+/* Same launcher task owns the menu, input polling and frame presentation. */
+static const struct genesis_resolution modes[] =
+{
+  {320, 240}, {640, 480}, {800, 640}, {1024, 768}, {1024, 600}
+};
+#if defined(CONFIG_GAMES_SEGA_GENESIS_DISPLAY_320X240)
+#  define INITIAL_MODE 0
+#elif defined(CONFIG_GAMES_SEGA_GENESIS_DISPLAY_640X480)
+#  define INITIAL_MODE 1
+#elif defined(CONFIG_GAMES_SEGA_GENESIS_DISPLAY_800X640)
+#  define INITIAL_MODE 2
+#elif defined(CONFIG_GAMES_SEGA_GENESIS_DISPLAY_1024X768)
+#  define INITIAL_MODE 3
+#else
+#  define INITIAL_MODE 4
+#endif
+const struct genesis_resolution *genesis_resolution = &modes[INITIAL_MODE];
+
+void genesis_cycle_resolution(void)
+{
+  size_t next = (size_t)(genesis_resolution - modes) + 1;
+  genesis_resolution = &modes[next % (sizeof modes / sizeof modes[0])];
+  printf("\nGenesis resolution: %ux%u\n", genesis_resolution->w,
+         genesis_resolution->h);
+}
 
 #define ROM_MAX (8u * 1024u * 1024u)
 static uint32_t be32(const uint8_t *p)
 {
   return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
          ((uint32_t)p[2] << 8) | p[3];
-}
-static uint16_t be16(const uint8_t *p)
-{
-  return ((uint16_t)p[0] << 8) | p[1];
 }
 static uint32_t crc32_buf(const uint8_t *p, size_t len)
 {
@@ -42,249 +59,107 @@ static uint32_t crc32_buf(const uint8_t *p, size_t len)
     }
   return ~crc;
 }
-static void field(const char *label, const uint8_t *data, size_t n)
+/* Inspect only the first sector when listing. Recheck after opening the
+ * selection because the removable card can change between the two reads. */
+static bool valid_header(const uint8_t *p, size_t len)
 {
-  char s[65];
-  if (n > 64) n = 64;
-  memcpy(s, data, n);
-  s[n] = '\0';
-  while (n && s[n-1] == ' ') s[--n] = '\0';
-  printf("Genesis: %s: %s\n", label, s);
+  uint32_t pc = be32(p + 4);
+  return !memcmp(p + 0x100, "SEGA", 4) && !(pc & 1u) && pc < len;
 }
-static int genesis_run(int argc, char **argv)
+
+static bool read_all(int fd, uint8_t *p, size_t left)
 {
-  /* Dune II has only interactive PAL playback and an optional ROM path. */
-  if (genesis_active->pal && (argc < 1 || argc > 2))
+  while (left)
     {
-      puts("Usage: dune2 [ROM]");
-      return 1;
+      ssize_t n = read(fd, p, left);
+      if (n < 0 && errno == EINTR) continue;
+      if (n <= 0) return false;
+      p += n;
+      left -= n;
     }
-  char *default_argv[] =
-    {
-      (char *)genesis_active->name,
-      argc == 2 ? argv[1] : (char *)genesis_active->path,
-      (char *)"/dev/fb0",
-      (char *)"play",
-      NULL
-    };
-  if (argc == 1 || genesis_active->pal)
-    {
-      const char *path = default_argv[1];
-      if (path[0] != '/' || path[1] == '\0')
-        {
-          printf("Genesis: set an absolute ROM path in menuconfig\n");
-          return 1;
-        }
+  return true;
+}
 
-      /* NuttX returns ENOTDIR when mounting over an existing mountpoint.
-       * Check the live filesystem, not a flag left by a previous game.
-       */
-      struct statfs fs;
-      if (strncmp(path, "/mnt/", 5) == 0 &&
-          (statfs("/mnt", &fs) < 0 || fs.f_type != MSDOS_SUPER_MAGIC))
-        {
-          if (mkdir("/mnt", 0755) < 0 && errno != EEXIST)
-            {
-              printf("Genesis: mkdir /mnt failed errno=%d\n", errno);
-              return 1;
-            }
-
-          if (mount("/dev/mmcsd0p0", "/mnt", "vfat", 0, NULL) < 0)
-            {
-              if (errno != EBUSY)
-                {
-                  printf("Genesis: mount /dev/mmcsd0p0 on /mnt failed errno=%d\n", errno);
-                  return 1;
-                }
-              printf("Genesis: /mnt already mounted; continuing\n");
-            }
-          else
-            {
-              printf("Genesis: SD card mounted at /mnt\n");
-            }
-        }
-
-      argc = 4;
-      argv = default_argv;
-    }
-  if (argc < 2 || argc > 5)
-    {
-      printf("Usage: t2gen ROM [ /dev/fb0 | none [ play | bench30 | view:0-5 | bench_repeats:40-1000 [ bench_repeats:2-1000 ] ] ]\n");
-      return 1;
-    }
-  int fd = open(argv[1], O_RDONLY);
-  if (fd < 0)
-    {
-      printf("Genesis: open %s failed errno=%d\n", argv[1], errno);
-      return 1;
-    }
+static int open_rom(const char *path, size_t *len)
+{
   struct stat st;
-  if (fstat(fd, &st) != 0 || st.st_size < 0x200 ||
+  int fd = open(path, O_RDONLY);
+  if (fd < 0) return -1;
+  if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size < 512 ||
       (uint64_t)st.st_size > ROM_MAX || (st.st_size & 1))
     {
-      printf("Genesis: invalid ROM size (expected even, 512..%u bytes)\n", ROM_MAX);
       close(fd);
-      return 1;
+      return -1;
     }
-  size_t len = (size_t)st.st_size;
-  uint8_t *rom = malloc(len);
-  if (!rom)
-    {
-      printf("Genesis: malloc(%lu) failed; configure a heap in external SDRAM\n",
-             (unsigned long)len);
-      close(fd);
-      return 1;
-    }
-  size_t pos = 0;
-  while (pos < len)
-    {
-      ssize_t nr = read(fd, rom + pos, len - pos);
-      if (nr < 0 && errno == EINTR) continue;
-      if (nr <= 0)
-        {
-          printf("Genesis: read failed/EOF at %lu errno=%d\n",
-                 (unsigned long)pos, errno);
-          free(rom);
-          close(fd);
-          return 1;
-        }
-      pos += (size_t)nr;
-    }
-  close(fd);
-  printf("Genesis V4: ROM loaded %lu bytes at %p\n", (unsigned long)len, rom);
-  uint32_t crc = crc32_buf(rom, len);
-  printf("%s: CRC32=%08lx\n", genesis_active->name, (unsigned long)crc);
-  if (genesis_active->pal && (len != 1048576u || crc != 0xb58ae71du))
-    {
-      puts("Dune II: expected Europe .gen (CRC32 B58AE71D), not ZIP");
-      free(rom);
-      return 1;
-    }
-  if (memcmp(rom + 0x100, "SEGA", 4) != 0)
-    {
-      printf("Genesis: missing SEGA header at 0x100 (check ROM format)\n");
-      free(rom);
-      return 1;
-    }
-  field("system", rom + 0x100, 16);
-  field("domestic title", rom + 0x120, 48);
-  field("international title", rom + 0x150, 48);
-  field("serial", rom + 0x180, 14);
-  field("regions", rom + 0x1f0, 16);
-  uint32_t sp = be32(rom);
-  uint32_t pc = be32(rom + 4);
-  uint32_t rom_start = be32(rom + 0x1a0);
-  uint32_t rom_end = be32(rom + 0x1a4);
-  printf("Genesis: vectors SP=%08lx PC=%08lx\n",
-         (unsigned long)sp, (unsigned long)pc);
-  printf("Genesis: ROM range %08lx..%08lx header checksum=%04x\n",
-         (unsigned long)rom_start, (unsigned long)rom_end,
-         (unsigned)be16(rom + 0x18e));
-  if (pc >= len || (pc & 1u))
-    {
-      printf("Genesis: reset vector outside ROM or unaligned\n");
-      free(rom);
-      return 1;
-    }
-  /* Conventional Genesis header checksum over words from 0x200 onward. */
-  uint32_t sum = 0;
-  for (size_t i = 0x200; i + 1 < len; i += 2)
-    sum += be16(rom + i);
-  printf("Genesis: computed checksum=%04x (%s)\n",
-         (unsigned)(sum & 0xffffu),
-         ((sum & 0xffffu) == be16(rom + 0x18e)) ? "MATCH" : "MISMATCH");
-  printf("Genesis: ROM probe OK\n");
-  /* V21.1: four-argument shorthand uses 6..1000 for benchmark repeats.
-   * Values 0..5 remain the historical rendering view selection.
-   * The five-argument form explicitly selects view and repeat count.
-   */
-  unsigned bench_repeats = 0;
-  bool gameplay = false;
-  if (argc >= 4 && (!strcmp(argv[3], "play") || !strcmp(argv[3], "bench30")))
-    {
-      if (argc != 4 || argc < 3 || strcmp(argv[2], "none") == 0)
-        {
-          printf("Genesis V0.29: play requires a framebuffer: t2gen ROM /dev/fb0 play\n");
-          free(rom);
-          return 1;
-        }
-      gameplay = true;
-    }
-  if (argc >= 4 && !gameplay)
-    {
-      char *endptr = NULL;
-      unsigned long arg = strtoul(argv[3], &endptr, 10);
-      if (!argv[3][0] || !endptr || *endptr != '\0' ||
-          arg > 1000ul)
-        {
-          printf("Genesis V21.1: invalid view/repeats argument\n");
-          free(rom);
-          return 1;
-        }
-      if (argc == 4 && arg >= 6ul)
-        {
-          bench_repeats = (unsigned)arg;
-          if (bench_repeats < 2u)
-            {
-              free(rom);
-              return 1;
-            }
-        }
-      else if (arg <= 5ul)
-        t2gen_render_set_view((unsigned)arg);
-      else
-        {
-          printf("Genesis V21.1: view must be 0..5\n");
-          free(rom);
-          return 1;
-        }
-    }
-  if (argc == 5)
-    {
-      char *endptr = NULL;
-      unsigned long repeats = strtoul(argv[4], &endptr, 10);
-      if (!argv[4][0] || !endptr || *endptr != '\0' ||
-          repeats < 2ul || repeats > 1000ul)
-        {
-          printf("Genesis V21.1: bench_repeats must be 2..1000\n");
-          free(rom);
-          return 1;
-        }
-      bench_repeats = (unsigned)repeats;
-    }
-  if (!genesis_active->pal)
-    printf("Genesis: bench_repeats=%u\n", bench_repeats);
-  t2gen_musashi_set_gameplay(gameplay && !strcmp(argv[3], "bench30") ? 2 : gameplay);
-  int rc = t2gen_musashi_probe(rom, len, argc >= 3 ? argv[2] : NULL);
-  if (!rc && !gameplay && argc >= 3 && strcmp(argv[2], "none") != 0)
-    {
-      t2gen_vdp_dump_write_diagnostics();
-      t2gen_vdp_dump_memory();
-      if (t2gen_render_snapshot(argv[2]) < 0)
-        printf("Genesis V21: final snapshot render failed\n");
-      if (bench_repeats != 0u)
-        t2gen_render_benchmark(argv[2], bench_repeats);
-    }
-
-  t2gen_render_close();
-  free(rom);
-  return rc;
+  *len = st.st_size;
+  return fd;
 }
 
-int genesis_launch(const struct genesis_profile *game, int argc, char **argv)
+bool genesis_candidate(const char *path)
 {
-  static bool running;
-  int ret;
+  uint8_t header[512];
+  size_t len;
+  int fd = open_rom(path, &len);
+  if (fd < 0) return false;
+  bool ok = read_all(fd, header, sizeof header) && valid_header(header, len);
+  close(fd);
+  return ok;
+}
 
-  if (__atomic_test_and_set(&running, __ATOMIC_ACQUIRE))
+int genesis_launch(const char *path)
+{
+  struct genesis_profile game = { .name = "Genesis" };
+  size_t len;
+  int fd = open_rom(path, &len);
+  if (fd < 0)
     {
-      printf("Genesis: busy (already running)\n");
-      return -EBUSY;
+      puts("Genesis: cannot open ROM or invalid file size");
+      return 1;
+    }
+  uint8_t *rom = malloc(len);
+  bool ok = rom && read_all(fd, rom, len) && valid_header(rom, len);
+  close(fd);
+  if (!ok)
+    {
+      puts(rom ? "Genesis: read error or invalid cartridge header" :
+                 "Genesis: insufficient memory for cartridge");
+      free(rom);
+      return 1;
     }
 
-  genesis_active = game;
-  ret = genesis_run(argc, argv);
+  uint32_t crc = crc32_buf(rom, len);
+  if (len == 1048576 && crc == 0xb58ae71du)
+    {
+      game.name = "Dune II";
+      game.pal = true;
+    }
+  else if (len == 2097152 && crc == 0x15785956u)
+    {
+      game.name = "Road Rash 3";
+      game.roadrash3 = true;
+    }
+  else if (len == 1048576 && crc == 0x2f75e896u)
+    game.name = "T2";
+  else
+    {
+      const uint8_t *region = rom + 0x1f0;
+      game.generic = true;
+      game.pal = (memchr(region, 'E', 16) || region[0] == '8') &&
+                 !memchr(region, 'U', 16) && !memchr(region, 'J', 16);
+      puts("Genesis: generic cartridge, compatibility not verified");
+    }
+#ifdef CONFIG_GAMES_SEGA_GENESIS_INPUT_KEYBOARD
+  game.keyboard = true;
+#elif defined(CONFIG_GAMES_SEGA_GENESIS_INPUT_XBOX)
+  game.xbox = true;
+#endif
+  printf("%s: %s CRC32=%08lx\n", game.name, game.pal ? "PAL" : "NTSC",
+         (unsigned long)crc);
+  genesis_active = &game;
+  t2gen_musashi_set_gameplay(1);
+  int rc = t2gen_musashi_probe(rom, len, "/dev/fb0");
+  t2gen_render_close();
   genesis_active = NULL;
-  __atomic_clear(&running, __ATOMIC_RELEASE);
-  return ret;
+  free(rom);
+  return rc;
 }

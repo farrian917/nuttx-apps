@@ -3,7 +3,9 @@
 #include <stddef.h>
 #include <assert.h>
 #include <nuttx/input/keyboard.h>
-#include "t2gen_musashi.c"
+#include "genesis_musashi.c"
+static unsigned cycles;
+void genesis_cycle_resolution(void) { cycles++; }
 const struct genesis_profile *genesis_active;
 static int source=1, drop, calls;
 static struct keyboard_event_s q[16];
@@ -25,6 +27,17 @@ ssize_t __wrap_read(int fd,void *buf,size_t len){
 int main(void){
   struct genesis_profile game={.xbox=true,.name="test"};genesis_active=&game;
   xbox_open();assert(g_xbox_fd==42);
+  struct keyboard_event_s y={.type=KEYBOARD_SPECPRESS,.code=KEYCODE_LSHIFT};
+  xbox_event(&y); xbox_event(&y); y.type=KEYBOARD_SPECREL; xbox_event(&y);
+  assert(cycles==1 && !g_buttons);
+  struct start_hold hold={0};
+  struct keyboard_event_s start={.type=KEYBOARD_PRESS,.code=27};
+  xbox_event(&start);
+  assert(!start_menu(&hold,g_buttons,500));
+  assert(!start_menu(&hold,g_buttons,3000499));
+  assert(start_menu(&hold,g_buttons,3000500));
+  start.type=KEYBOARD_RELEASE; xbox_event(&start);
+  assert(!start_menu(&hold,g_buttons,4000000));
   unsigned code[]={KEYCODE_UP,KEYCODE_DOWN,KEYCODE_LEFT,KEYCODE_RIGHT,'\n',' ',KEYCODE_LCTRL,27};
   for(int i=0;i<8;i++){
     int type=i<4||i==6?KEYBOARD_SPECPRESS:KEYBOARD_PRESS;

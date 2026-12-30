@@ -1,6 +1,6 @@
-/* Host test: use both real launchers, substituting the SD card and CPU.
- * Run tools/test_mount.sh dune2.gen t2.gen from the Genesis directory.
- */
+/* Real directory scan and loader; substitute the mount, menu and CPU. */
+#include <stdio.h>
+#include <dirent.h>
 #include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -8,15 +8,27 @@
 #include <sys/statfs.h>
 #include <linux/magic.h>
 #include "genesis_launch.h"
-#include "t2gen_render.h"
-#include "t2gen_musashi.h"
-#include "t2gen_vdp.h"
+#include "genesis_render.h"
+#include "genesis_musashi.h"
+#include "genesis_vdp.h"
 
-int dune2_main(int, char **);
-int t2gen_main(int, char **);
-static char **roms;
-static int mounted, attempts, probes, blocked, missing;
-
+int sega_main(int, char **);
+static int mounted, attempts, probes, blocked, picks;
+static const char *folder;
+DIR *__real_opendir(const char *);
+DIR *__wrap_opendir(const char *path)
+{
+  assert(mounted && !strcmp(path,"/mnt/sega"));
+  return __real_opendir(folder);
+}
+int genesis_menu(const char *const *names, size_t count, bool start_held)
+{
+  static const char *expected[]={"a Dune.MD","B.gen","c.BIN","demo.gen"};
+  if(probes==5) { assert(start_held); return -1; }
+  assert(count==4);
+  for(int i=0;i<4;i++) assert(!strcmp(names[i],expected[i]));
+  return picks<4 ? picks++ : -1;
+}
 int __wrap_statfs(const char *path, struct statfs *st)
 {
   assert(!strcmp(path, "/mnt"));
@@ -44,21 +56,21 @@ int __wrap_mount(const char *dev, const char *path, const char *type,
   return 0;
 }
 
-int __real_open(const char *, int, ...);
-int __wrap_open(const char *path, int flags, ...)
+int __real_open(const char *,int,...);
+int __wrap_open(const char *p,int flags,...)
 {
-  assert(mounted && !blocked);
-  assert(!strcmp(path, genesis_active->path));
-  if (missing)
-    {
-      errno = ENOENT;
-      return -1;
-    }
-  return __real_open(roms[genesis_active->pal ? 1 : 2], flags);
+  char file[512];
+  assert(!strncmp(p,"/mnt/sega/",10));
+  snprintf(file,sizeof file,"%s/%s",folder,p+10);
+  return __real_open(file,flags);
 }
-
-int t2gen_musashi_probe(const uint8_t *rom, size_t len, const char *fb)
+int t2gen_musashi_probe(const uint8_t *rom,size_t len,const char *fb)
 {
+  if(probes==4) { probes++; return GENESIS_RETURN_MENU; }
+  assert(genesis_active->pal==(probes==0));
+  assert(genesis_active->roadrash3==(probes==2));
+  assert(genesis_active->generic==(probes==3));
+  assert(sega_main(1,NULL)==-EBUSY);
   probes++;
   return 0;
 }
@@ -70,23 +82,16 @@ void t2gen_vdp_dump_memory(void) {}
 int t2gen_render_snapshot(const char *fb) { return 0; }
 int t2gen_render_benchmark(const char *fb, unsigned count) { return 0; }
 
-int main(int argc, char **argv)
+int main(int argc,char **argv)
 {
-  assert(argc == 3);
-  roms = argv;
-  assert(dune2_main(1, argv) == 0);
-  assert(t2gen_main(1, argv) == 0);
-  assert(dune2_main(1, argv) == 0);
-  assert(attempts == 1 && probes == 3);
-  mounted = 0;
-  missing = 1;
-  assert(dune2_main(1, argv) != 0);
-  missing = 0;
-  assert(t2gen_main(1, argv) == 0);
-  assert(attempts == 2 && probes == 4);
-  mounted = 0;
-  blocked = 1;
-  assert(t2gen_main(1, argv) != 0);
-  assert(attempts == 3 && probes == 4);
+  folder=argv[1];
+  assert(sega_main(1,argv)==0 && probes==4 && attempts==1);
+  char *missing[]={"sega","/mnt/sega/missing.gen"};
+  assert(sega_main(2,missing)!=0 && attempts==1);
+  assert(sega_main(1,argv)==0 && probes==4 && attempts==1);
+  char *direct[]={"sega","/mnt/sega/B.gen"};
+  assert(sega_main(2,direct)==0 && probes==5);
+  mounted=0; blocked=1;
+  assert(sega_main(1,argv)!=0 && attempts==2);
   return 0;
 }

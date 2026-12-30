@@ -3,10 +3,68 @@ menuconfig GAMES_SEGA_GENESIS
 	depends on BUILD_FLAT && STM32_LTDC && STM32_DMA2D
 	help
 		Enable Sega Genesis games using one shared Musashi 68000 core.
+		Run sega to browse raw .gen, .md and .bin files in /mnt/sega.
 
 if GAMES_SEGA_GENESIS
 
-source "$APPSDIR/games/sega_genesis/t2gen/Kconfig"
-source "$APPSDIR/games/sega_genesis/dune2/Kconfig"
+config GAMES_SEGA_GENESIS_PRIORITY
+	int "Task priority"
+	default 100
+	range 1 255
+
+config GAMES_SEGA_GENESIS_STACKSIZE
+	int "Stack size (bytes)"
+	default 16384
+	range 16384 1048576
+
+choice
+	prompt "Startup display resolution"
+	default GAMES_SEGA_GENESIS_DISPLAY_1024X600
+	help
+		Game output size. Center the output, fitting oversized modes proportionally.
+		This does not change board LCD timing.
+
+config GAMES_SEGA_GENESIS_DISPLAY_320X240
+	bool "320x240"
+
+config GAMES_SEGA_GENESIS_DISPLAY_640X480
+	bool "640x480"
+
+config GAMES_SEGA_GENESIS_DISPLAY_800X640
+	bool "800x640"
+
+config GAMES_SEGA_GENESIS_DISPLAY_1024X768
+	bool "1024x768"
+
+config GAMES_SEGA_GENESIS_DISPLAY_1024X600
+	bool "1024x600"
+
+endchoice
+
+choice
+	prompt "Input device"
+	default GAMES_SEGA_GENESIS_INPUT_KEYBOARD if USBHOST_HIDKBD && !HIDKBD_RAWSCANCODES && !INPUT_KEYBOARD_BYTESTREAM
+	default GAMES_SEGA_GENESIS_INPUT_XBOX if USBHOST_XBOXCONTROLLER
+	default GAMES_SEGA_GENESIS_INPUT_NSH
+
+config GAMES_SEGA_GENESIS_INPUT_NSH
+	bool "NSH console"
+
+config GAMES_SEGA_GENESIS_INPUT_KEYBOARD
+	bool "HID USB keyboard"
+	depends on USBHOST_HIDKBD && !HIDKBD_RAWSCANCODES && !INPUT_KEYBOARD_BYTESTREAM
+	help
+		Use /dev/kbda. Arrows or WASD move, Z/X/C are A/B/C,
+		Enter starts and Escape or Q quits. Fall back to the NSH
+		console if the keyboard cannot be opened.
+
+config GAMES_SEGA_GENESIS_INPUT_XBOX
+	bool "Xbox 360 controller"
+	depends on USBHOST_XBOXCONTROLLER
+	help
+		Use /dev/xboxkbda (NXDoom events), then /dev/xboxa (raw).
+		Fall back to the NSH console if neither device opens.
+
+endchoice
 
 endif # GAMES_SEGA_GENESIS

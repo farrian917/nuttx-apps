@@ -1,6 +1,3 @@
 ifeq ($(CONFIG_GAMES_SEGA_GENESIS),y)
-include $(wildcard $(APPDIR)/games/sega_genesis/*/Make.defs)
-ifneq ($(CONFIG_GAMES_T2GEN)$(CONFIG_GAMES_DUNE2),)
 CONFIGURED_APPS += $(APPDIR)/games/sega_genesis
-endif
 endif
