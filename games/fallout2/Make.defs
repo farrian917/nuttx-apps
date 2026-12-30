@@ -1,0 +1,3 @@
+ifeq ($(CONFIG_GAMES_FALLOUT2),y)
+CONFIGURED_APPS += $(APPDIR)/games/fallout2
+endif

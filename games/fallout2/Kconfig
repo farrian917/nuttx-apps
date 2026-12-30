@@ -1,0 +1,38 @@
+menuconfig GAMES_FALLOUT2
+ bool "Fallout 2 CE (mthCoreH743-v1, silent)"
+ depends on BUILD_FLAT && STM32_LTDC_L1_L8 && FB_CMAP && STM32_DMA2D && STM32_FMC && !DISABLE_MOUNTPOINT
+ depends on ARCH_BOARD_MTHCOREH743_V1 || ARCH_BOARD_CUSTOM_NAME = "mthCoreH743-v1"
+ depends on HAVE_CXX && LIBCXXTOOLCHAIN && LIBSUPCXX_TOOLCHAIN
+ depends on LIBC_MAX_EXITFUNS >= 128 && MM_REGIONS >= 4
+ select PTHREAD_MUTEX_TYPES
+ help
+   Run fallout2 with your own game archives. Requires the board CE SDRAM section.
+   Set LIBC_MAX_EXITFUNS to 128. Set C++ library and low level support to Toolchain before enabling.
+
+if GAMES_FALLOUT2
+config GAMES_FALLOUT2_PRIORITY
+ int "Task priority"
+ default 100
+ range 1 255
+config GAMES_FALLOUT2_STACKSIZE
+ int "Stack size (bytes)"
+ default 65536
+ range 65536 262144
+comment "Display: native 640x480 centered on 1024x600 L8"
+choice
+ prompt "Input device"
+ default GAMES_FALLOUT2_KEYBOARD if USBHOST_HIDKBD && !HIDKBD_RAWSCANCODES && !INPUT_KEYBOARD_BYTESTREAM
+ default GAMES_FALLOUT2_NSH
+config GAMES_FALLOUT2_NSH
+ bool "NSH serial console"
+config GAMES_FALLOUT2_KEYBOARD
+ bool "USB keyboard + NSH"
+ depends on USBHOST_HIDKBD && INPUT_KEYBOARD && !HIDKBD_RAWSCANCODES && !INPUT_KEYBOARD_BYTESTREAM
+config GAMES_FALLOUT2_XBOX
+ bool "Xbox controller + NSH"
+ depends on USBHOST_XBOXCONTROLLER
+endchoice
+config GAMES_FALLOUT2_PATH
+ string "Game directory"
+ default "/mnt/fallout2"
+endif
