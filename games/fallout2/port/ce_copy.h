@@ -44,8 +44,16 @@ static inline void *ce_memmove(void *dst, const void *src, size_t n)
     }
   else
     {
-      if ((((uintptr_t)d | (uintptr_t)s) & 3) == 0)
+      /* A clipped window and its LCD destination often share the same
+       * pixel offset. Peel only the prefix needed to align both rows.
+       */
+      if ((((uintptr_t)d ^ (uintptr_t)s) & 3) == 0)
         {
+          while (n && ((uintptr_t)d & 3))
+            {
+              *d++ = *s++;
+              --n;
+            }
           while (n >= 16)
             {
               for (int i = 0; i < 4; ++i)
