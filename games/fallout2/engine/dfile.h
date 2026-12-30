@@ -29,6 +29,8 @@ typedef struct DBase {
 
     // The head of linked list of open file handles.
     DFile* dfileHead;
+    // Keep the shared FAT index alive between independent asset streams.
+    FILE* indexOwner;
 } DBase;
 
 typedef struct DBaseEntry {
@@ -78,6 +80,9 @@ typedef struct DFile {
     // This value is only used when reading compressed streams. The range is
     // 0..entry->dataSize.
     int compressedBytesRead;
+    unsigned char decoded[2048];
+    size_t cursor;
+    size_t available;
 
     // The position in read stream.
     //

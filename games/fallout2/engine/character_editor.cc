@@ -357,6 +357,21 @@ static int gCharacterEditorFrmIds[EDITOR_GRAPHIC_COUNT] = {
     216,
 };
 
+// Touch the normal, evictable art cache before the first interactive frame.
+// No editor state, inventory or scripts are initialized here.
+void warmMenuArt()
+{
+    auto touch = [](int id) {
+        FrmImage image;
+        image.lock(buildFid(OBJ_TYPE_INTERFACE, id, 0, 0, 0));
+    };
+    touch(48); // Normal inventory background.
+    touch(177); // In-game character sheet.
+    for (int id : gCharacterEditorFrmIds) {
+        touch(id);
+    }
+}
+
 // flags to preload fid
 //
 // 0x431D08
@@ -792,6 +807,7 @@ static std::vector<TownReputationEntry> gCustomTownReputationEntries;
 // 0x431DF8
 int characterEditorShow(bool isCreationMode)
 {
+    unsigned opened = getTicks(), started = 0, frames = 0;
     ScopedGameMode gm(!isCreationMode ? GameMode::kEditor : 0);
 
     char* messageListItemText;
@@ -821,6 +837,11 @@ int characterEditorShow(bool isCreationMode)
 
     int rc = -1;
     while (rc == -1) {
+        if (frames == 0) {
+            printf("CE character ready %u ms\n", getTicksSince(opened));
+            started = getTicks();
+        }
+        ++frames;
         sharedFpsLimiter.mark();
 
         _frame_time = getTicks();
@@ -943,6 +964,9 @@ int characterEditorShow(bool isCreationMode)
             windowRefresh(gCharacterEditorWindow);
         } else {
             switch (keyCode) {
+            case -1:
+                // The cursor is composited separately. No editor data changed.
+                break;
             case KEY_TAB:
                 if (characterEditorSelectedItem >= 0 && characterEditorSelectedItem < 7) {
                     characterEditorSelectedItem = gCharacterEditorIsCreationMode ? 82 : 7;
@@ -1176,6 +1200,7 @@ int characterEditorShow(bool isCreationMode)
         renderPresent();
         sharedFpsLimiter.throttle();
     }
+    printf("CE character %u updates in %u ms\n", frames, getTicksSince(started));
 
     if (rc == 0) {
         if (isCreationMode) {

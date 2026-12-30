@@ -148,7 +148,7 @@ DBase* dbaseOpen(const char* filePath)
     dbase->path = compat_strdup(filePath);
     dbase->dataOffset = fileSize - dbaseDataSize;
 
-    fclose(stream);
+    dbase->indexOwner = stream;
 
     return dbase;
 
@@ -176,6 +176,7 @@ bool dbaseClose(DBase* dbase)
         curr = next;
     }
 
+    if (dbase->indexOwner) fclose(dbase->indexOwner);
     if (dbase->entries != nullptr) {
         for (int index = 0; index < dbase->entriesLength; index++) {
             DBaseEntry* entry = &(dbase->entries[index]);
@@ -578,6 +579,7 @@ int dfileSeek(DFile* stream, long offset, int origin)
         return 1;
     }
 
+    stream->cursor = stream->available = 0;
     stream->position = 0;
     stream->compressedBytesRead = 0;
     stream->flags &= ~(DFILE_HAS_UNGETC | DFILE_EOF);
@@ -676,6 +678,7 @@ static DFile* dfileOpenInternal(DBase* dbase, const char* filePath, const char* 
         dfile->flags = 0;
     }
 
+    dfile->cursor = dfile->available = 0;
     dfile->entry = entry;
 
     // Open stream to .DAT file.
@@ -802,6 +805,8 @@ static int dfileReadCharInternal(DFile* stream)
 }
 
 // 0x4E6078
+static bool inflateExact(DFile* stream, void* ptr, size_t size);
+
 static bool dfileReadCompressed(DFile* stream, void* ptr, size_t size)
 {
     if ((stream->flags & DFILE_HAS_COMPRESSED_UNGETC) != 0) {
@@ -819,6 +824,37 @@ static bool dfileReadCompressed(DFile* stream, void* ptr, size_t size)
         }
     }
 
+    // Text parsing consumes individual bytes. Inflate a block at a time
+    // but advance the public position only by the bytes actually returned.
+    auto out = static_cast<unsigned char*>(ptr);
+    if (stream->position > stream->entry->uncompressedSize ||
+        size > size_t(stream->entry->uncompressedSize - stream->position)) return false;
+    while (size) {
+        if (stream->cursor == stream->available) {
+            if (size >= sizeof(stream->decoded)) {
+                if (!inflateExact(stream, out, size)) return false;
+                stream->position += size;
+                return true;
+            }
+            size_t remaining = stream->entry->uncompressedSize - stream->position;
+            size_t chunk = std::min(sizeof(stream->decoded), remaining);
+            if (!inflateExact(stream, stream->decoded, chunk)) return false;
+            stream->cursor = 0;
+            stream->available = chunk;
+        }
+        size_t n = std::min(size, stream->available - stream->cursor);
+        if (n == 1) *out = stream->decoded[stream->cursor];
+        else memcpy(out, stream->decoded + stream->cursor, n);
+        stream->cursor += n;
+        stream->position += n;
+        out += n;
+        size -= n;
+    }
+    return true;
+}
+
+static bool inflateExact(DFile* stream, void* ptr, size_t size)
+{
     stream->decompressionStream->next_out = (Bytef*)ptr;
     stream->decompressionStream->avail_out = size;
 
@@ -851,8 +887,6 @@ static bool dfileReadCompressed(DFile* stream, void* ptr, size_t size)
         // during decompression loop above.
         return false;
     }
-
-    stream->position += size;
 
     return true;
 }

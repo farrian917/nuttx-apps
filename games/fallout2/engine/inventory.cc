@@ -555,6 +555,7 @@ static int inventoryMessageListFree()
 // 0x46E7B0
 void inventoryOpen()
 {
+    unsigned opened = getTicks(), started = 0, frames = 0;
     if (isInCombat()) {
         if (_combat_whose_turn() != _inven_dude) {
             return;
@@ -603,6 +604,11 @@ void inventoryOpen()
     inventorySetCursor(INVENTORY_WINDOW_CURSOR_HAND);
 
     for (;;) {
+        if (frames == 0) {
+            printf("CE inventory ready %u ms\n", getTicksSince(opened));
+            started = getTicks();
+        }
+        ++frames;
         sharedFpsLimiter.mark();
 
         int keyCode = inputGetInput();
@@ -704,6 +710,7 @@ void inventoryOpen()
         renderPresent();
         sharedFpsLimiter.throttle();
     }
+    printf("CE inventory %u updates in %u ms\n", frames, getTicksSince(started));
 
     _inven_dude = _stack[0];
     _adjust_fid();

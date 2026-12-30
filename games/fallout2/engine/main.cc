@@ -327,6 +327,8 @@ static void mainLoop()
     _main_game_paused = 0;
 
     scriptsEnable();
+    extern void warmMenuArt();
+    warmMenuArt();
     ce_report("map loaded");
     int lastTile = -1;
 

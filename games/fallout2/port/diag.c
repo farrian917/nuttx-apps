@@ -28,6 +28,16 @@ ce_prepare (void)
 #include <time.h>
 static uint32_t last;
 static unsigned count;
+
+/* A modal screen has its own update loop. Do not count open time as
+ * one slow world update when the user returns to the game.
+ */
+void
+ce_resume_game (void)
+{
+  last = 0;
+  count = 0;
+}
 void
 ce_report (const char *phase)
 {

@@ -629,6 +629,7 @@ int gameHandleKey(int eventCode, bool isInCombatMode)
             soundPlayFile("ib1p1xx1");
             bool isoWasEnabled = isoDisable();
             characterEditorShow(false);
+            ce_resume_game();
             if (isoWasEnabled) {
                 isoEnable();
             }
@@ -640,6 +641,7 @@ int gameHandleKey(int eventCode, bool isInCombatMode)
         if (interfaceBarEnabled()) {
             soundPlayFile("ib1p1xx1");
             inventoryOpen();
+            ce_resume_game();
         }
         break;
     case KEY_ESCAPE:

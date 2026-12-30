@@ -8,9 +8,11 @@ extern "C"
   void ce_prepare (void);
   void ce_report (const char *phase);
   void ce_frame (void);
+  void ce_resume_game (void);
 #else
 #define ce_report(x) puts (x)
 #define ce_frame() ((void)0)
+#define ce_resume_game() ((void)0)
 #endif
 #ifdef __cplusplus
 }
