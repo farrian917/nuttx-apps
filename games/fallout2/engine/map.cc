@@ -1,3 +1,4 @@
+#include "xfile.h"
 #include "map.h"
 #include "ce_copy.h"
 
@@ -884,6 +885,7 @@ int mapLoadById(int map)
 static int mapLoad(File* stream)
 {
     _map_save_in_game(true);
+    xbaseBeginMapLoad();
     backgroundSoundLoad("wind2", 12, 13, 16);
     isoDisable();
     _partyMemberPrepLoad();
@@ -1115,6 +1117,7 @@ err:
 
     gMapHeader.version = 20;
 
+    xbaseEndMapLoad();
     return rc;
 }
 

@@ -1,6 +1,7 @@
 #include "xfile.h"
 
 #include <assert.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -37,6 +38,27 @@ static bool xlistEnumerateHandler(XListEnumerationContext* context);
 
 // 0x6B24D0
 static XBase* gXbaseHead;
+
+// Snapshot only the immutable art directory during synchronous map loads.
+// A missing root cannot supply a loose sprite. Recheck on every transition.
+void xbaseBeginMapLoad()
+{
+    for (XBase* base = gXbaseHead; base != nullptr; base = base->next) {
+        if (!base->isDbase) {
+            char path[COMPAT_MAX_PATH];
+            int n = snprintf(path, sizeof(path), "%s/art", base->path);
+            base->missingMapArt = n > 0 && n < (int)sizeof(path)
+                && compat_access(path, 0) != 0 && errno == ENOENT;
+        }
+    }
+}
+
+void xbaseEndMapLoad()
+{
+    for (XBase* base = gXbaseHead; base != nullptr; base = base->next) {
+        base->missingMapArt = false;
+    }
+}
 
 // 0x6B24D4
 static bool gXbaseExitHandlerRegistered;
@@ -110,6 +132,12 @@ XFile* xfileOpen(const char* filePath, const char* mode)
                     break;
                 }
             } else {
+                if (curr->missingMapArt && mode[0] == 'r' && strchr(mode, '+') == nullptr
+                    && compat_strnicmp(filePath, "art", 3) == 0
+                    && (filePath[3] == '\\' || filePath[3] == '/')) {
+                    curr = curr->next;
+                    continue;
+                }
                 // Build path relative to directory-based xbase.
                 snprintf(path, sizeof(path), "%s\\%s", curr->path, filePath);
 

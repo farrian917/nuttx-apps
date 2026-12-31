@@ -280,7 +280,13 @@ int dfileClose(DFile* stream)
     }
 
     if (stream->stream != nullptr) {
-        fclose(stream->stream);
+        // An open archive is immutable for its lifetime. Keep one idle
+        // reader; concurrent entries still get independent file positions.
+        if (stream->dbase->indexOwner == nullptr && !ferror(stream->stream)) {
+            stream->dbase->indexOwner = stream->stream;
+        } else {
+            fclose(stream->stream);
+        }
     }
 
     // Loop thru open file handles and find previous to remove current handle
@@ -694,7 +700,13 @@ static DFile* dfileOpenInternal(DBase* dbase, const char* filePath, const char* 
     dfile->entry = entry;
 
     // Open stream to .DAT file.
-    dfile->stream = fopen(dbase->path, "rb");
+    dfile->stream = dbase->indexOwner;
+    dbase->indexOwner = nullptr;
+    if (dfile->stream != nullptr) {
+        clearerr(dfile->stream);
+    } else {
+        dfile->stream = fopen(dbase->path, "rb");
+    }
     if (dfile->stream == nullptr) {
         // Retry with case resolution if the archive spelling changed.
         dfile->stream = compat_fopen(dbase->path, "rb");

@@ -45,6 +45,7 @@ int main()
   dfileClose(original);
   dbaseClose(db);
   assert(xbaseOpen(archive) && xbaseOpen("data"));
+  xbaseBeginMapLoad();
   walks = 0;
   for (int i = 0; i < 512; ++i) {
     auto f = xfileOpen(name, "rb");
@@ -52,6 +53,7 @@ int main()
     xfileClose(f);
   }
   unsigned misses = walks;
+  xbaseEndMapLoad();
   char native[COMPAT_MAX_PATH];
   strcpy(native, name);
   compat_windows_path_to_native(native);
@@ -62,7 +64,9 @@ int main()
   assert(patch && fputc(expected ^ 255, patch) >= 0);
   fclose(patch);
   for (auto spelling : {"data", "DaTa"}) {
+    xbaseBeginMapLoad();
     auto f = xfileOpen(name, "rb");
+    xbaseEndMapLoad();
     assert(f && f->type == XFILE_TYPE_FILE && xfileReadChar(f) == (expected ^ 255));
     xfileClose(f);
     if (!strcmp(spelling, "data")) fs::rename("data", "DaTa");
@@ -72,7 +76,7 @@ int main()
   assert(f && f->type == XFILE_TYPE_DFILE && xfileReadChar(f) == expected);
   xfileClose(f);
   printf("512 loose misses before DAT hits: %u opendir calls\n", misses);
-  return misses > 512;
+  return misses != 0;
 }
 CPP
 (cd "$work" && ./check)

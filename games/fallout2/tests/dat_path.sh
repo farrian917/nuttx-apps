@@ -9,14 +9,20 @@ mkdir "$work/Archive Folder"
 ln -s "$source_dir/master.dat" "$work/Archive Folder/Master.DAT"
 g++ -std=gnu++17 -O2 -ffunction-sections -fdata-sections -iquote engine \
   -Ithird_party/fpattern/include -include stdlib.h -include string.h \
-  engine/dfile.cc engine/platform_compat.cc -x c++ - -Wl,--gc-sections,--wrap=opendir \
+  engine/dfile.cc engine/platform_compat.cc -x c++ - -Wl,--gc-sections,--wrap=opendir,--wrap=fopen \
   -lz -o "$work/check" <<'CPP'
 #include "dfile.h"
 #include <cassert>
 #include <chrono>
 #include <dirent.h>
 using namespace fallout;
-static unsigned walks;
+static unsigned walks, opens;
+extern "C" FILE* __real_fopen(const char*, const char*);
+extern "C" FILE* __wrap_fopen(const char* path, const char* mode)
+{
+  ++opens;
+  return __real_fopen(path, mode);
+}
 extern "C" DIR* __real_opendir(const char*);
 extern "C" DIR* __wrap_opendir(const char* path)
 {
@@ -32,7 +38,7 @@ int main()
   assert(first);
   int expected = dfileReadChar(first);
   assert(expected >= 0);
-  walks = 0;
+  walks = opens = 0;
   for (int pass = 0; pass < 3; ++pass) {
     auto start = std::chrono::steady_clock::now();
     for (int i = 0; i < 512; ++i) {
@@ -46,6 +52,8 @@ int main()
   assert(dfileTell(first) == 1);
   dfileClose(first);
   unsigned repeated = walks;
+  printf("extra archive opens: %u\n", opens);
+  if (opens > 1) return 2;
   assert(rename("Archive Folder/Master.DAT", "Archive Folder/master.dat") == 0);
   auto retry = dfileOpen(db, name, "rb");
   assert(retry && dfileReadChar(retry) == expected);

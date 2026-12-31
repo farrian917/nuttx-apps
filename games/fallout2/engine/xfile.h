@@ -29,6 +29,7 @@ typedef struct XBase {
     //
     // NOTE: Original type is 1 byte, likely unsigned char.
     bool isDbase;
+    bool missingMapArt;
 
     // Next [XBase] in linked list.
     struct XBase* next;
@@ -48,6 +49,8 @@ typedef struct XList {
     char** fileNames;
 } XList;
 
+void xbaseBeginMapLoad();
+void xbaseEndMapLoad();
 int xfileClose(XFile* stream);
 XFile* xfileOpen(const char* filename, const char* mode);
 int xfilePrintFormatted(XFile* xfile, const char* format, ...);
