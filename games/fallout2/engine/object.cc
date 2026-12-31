@@ -2785,6 +2785,22 @@ void _dark_trans_buf_to_buf(unsigned char* src, int srcWidth, int srcHeight, int
     int destStep = destPitch - srcWidth;
     int intensityIndex = intensity / 512;
 
+    // Avoid a 256-byte table stride for each lit pixel on the M7.
+    if (intensityIndex == 128 && gFullLight != nullptr) {
+        const unsigned char* shades = gFullLight;
+        for (int y = 0; y < srcHeight; ++y) {
+            for (int x = 0; x < srcWidth; ++x) {
+                unsigned char c = sp[x];
+                if (c != 0) {
+                    dp[x] = shades[c];
+                }
+            }
+            sp += srcPitch;
+            dp += destPitch;
+        }
+        return;
+    }
+
     for (int y = 0; y < srcHeight; y++) {
         // Transparent spans dominate the clipped parts of large sprites.
         // Never read across a row, even when its pitch is odd.

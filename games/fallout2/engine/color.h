@@ -15,6 +15,9 @@ extern unsigned char* _blendTable[256];
 extern unsigned char _mappedColor[256];
 extern Color colorMixAddTable[256][256];
 extern Color intensityColorTable[256][256];
+// Transparent blits only: column 128 with cycling indices preserved.
+// Null until the first palette load; refreshed in place on reload.
+extern const Color* gFullLight;
 extern Color colorMixMulTable[256][256];
 extern unsigned char _colorTable[32768];
 

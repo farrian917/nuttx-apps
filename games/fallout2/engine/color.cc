@@ -67,6 +67,18 @@ Color colorMixAddTable[256][256];
 
 // 0x6838D0
 Color intensityColorTable[256][256];
+static Color fullLight[256];
+const Color* gFullLight;
+
+// A full-light lookup is not necessarily the identity. Pack the column
+// after either palette format loads, keeping cycling colors unmodified.
+static void rebuildFullLight()
+{
+    for (int c = 0; c < 256; ++c) {
+        fullLight[c] = c < 0xE5 ? intensityColorTable[c][128] : c;
+    }
+    gFullLight = fullLight;
+}
 
 // 0x6938D0
 Color colorMixMulTable[256][256];
@@ -358,6 +370,7 @@ bool colorPaletteLoad(const char* path)
         }
     }
 
+    rebuildFullLight();
     _rebuildColorBlendTables();
 
     // NOTE: Uninline.

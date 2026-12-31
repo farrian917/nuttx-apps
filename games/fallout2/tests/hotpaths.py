@@ -6,6 +6,9 @@ def body(name,signature):
     src=(root/name).read_text()
     start=src.rindex(signature)
     return src[start:src.index('\n}',start)+2]
+# Count strided accesses separately from the compact full-light column.
+rebuild = 'static void rebuildFullLight()'
+setup = body('color.cc', rebuild)
 src=r"""
 #include <cassert>
 #include <cstring>
@@ -15,7 +18,14 @@ static unsigned probes;
 struct Entry {int key;};
 struct Table { Entry *items[1024]; Entry* operator[](int i){probes++; return items[i];} };
 struct Cache {int entriesLength;Table entries;};
-unsigned char intensityColorTable[256][256];
+static unsigned strided;
+struct Shades {
+ unsigned char data[256][256];
+ unsigned char* operator[](int i){ ++strided; return data[i]; }
+} intensityColorTable;
+static unsigned char fullLight[256];
+static const unsigned char* gFullLight;
+"""+setup+r"""
 """+body('cache.cc','static int cacheFindIndexForKey(')+'\n'+body('object.cc','void _dark_trans_buf_to_buf(')+r"""
 int main(){
  Cache c{};Entry e[1024];unsigned worst=0;
@@ -42,6 +52,24 @@ int main(){
  assert(cacheFindIndexForKey(&c, 134, &slot)==3 && slot==2);
  unsigned char src[900],d[1200],ref[1200];
  for(int i=0;i<256;i++)for(int j=0;j<256;j++)intensityColorTable[i][j]=(i*3+j)%256;
+ // Before the first palette load use the original table.
+ src[0]=1;
+ _dark_trans_buf_to_buf(src,1,1,1,d,0,0,1,65536);
+ assert(d[0]==131);
+ // Switch palettes twice, including colors that map to zero. Transparent
+ // inputs leave the sentinel untouched; cycling indices bypass remapping.
+ for(int bias: {11, 0}){
+  for(int i=0;i<256;i++)intensityColorTable[i][128]=(i*3+128+bias)%256;
+  rebuildFullLight();
+  for(int i=0;i<256;i++)src[i]=i;
+  memset(d,42,sizeof d);
+  strided=0;
+  _dark_trans_buf_to_buf(src,256,1,256,d,0,0,256,65536);
+  assert(d[0]==42);
+  for(int i=1;i<256;i++)assert(d[i]==(i<229?(i*3+128+bias)%256:i));
+  printf("full-light strided reads=%u\n",strided);
+  if(strided)return 3;
+ }
  for(int i=0;i<900;i++)src[i]=(i%31<12)?0:(i*17)%256;
  for(int w=1;w<=96;w++)for(int off=0;off<4;off++)for(int l=0;l<=128;l+=8){
   memset(d,42,sizeof d);memcpy(ref,d,sizeof d);
