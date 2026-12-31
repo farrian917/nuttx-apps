@@ -12,7 +12,7 @@ STACKSIZE = $(CONFIG_GAMES_SEGA_GENESIS_STACKSIZE)
 MODULE = $(CONFIG_GAMES_SEGA_GENESIS)
 MAINSRC = sega_main.c
 CFLAGS += -I$(APPDIR)/games/sega_genesis/src
-CSRCS = src/genesis_menu.c src/genesis_launch.c src/genesis_musashi.c src/genesis_vdp.c src/genesis_render.c $(MUSASHI_BUILD)/m68kcpu.c $(MUSASHI_BUILD)/m68kops.c
+CSRCS = z80/z80.c src/genesis_menu.c src/genesis_launch.c src/genesis_musashi.c src/genesis_vdp.c src/genesis_render.c $(MUSASHI_BUILD)/m68kcpu.c $(MUSASHI_BUILD)/m68kops.c
 CFLAGS += -I$(APPDIR)/games/sega_genesis/$(MUSASHI_BUILD)
 
 # Genesis uses the original 68000. Select the CPU via Musashi's own options.
@@ -36,7 +36,7 @@ include $(APPDIR)/Application.mk
 $(COBJS) $(MAINCOBJ): $(TOPDIR)/include/nuttx/config.h Makefile src/genesis_launch.h
 $(filter %genesis_render.c$(SUFFIX)$(OBJEXT),$(COBJS)): src/genesis_scale.h src/genesis_pipeline.h src/genesis_profile.h
 
-$(filter %genesis_musashi.c$(SUFFIX)$(OBJEXT),$(COBJS)): src/genesis_rom_bus.h src/genesis_slice.h src/genesis_wait.h src/genesis_pace.h src/genesis_profile.h
+$(filter %genesis_musashi.c$(SUFFIX)$(OBJEXT),$(COBJS)): src/genesis_sound.h z80/z80.h src/genesis_rom_bus.h src/genesis_slice.h src/genesis_wait.h src/genesis_pace.h src/genesis_profile.h
 
 # Only the build copy gains the optional dispatch hook. Opcode handlers stay upstream.
 $(COBJS): src/genesis_tcm.h src/genesis_vdp.h src/genesis_dispatch.h src/genesis_musashi.h

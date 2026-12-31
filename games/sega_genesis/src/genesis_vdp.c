@@ -216,34 +216,34 @@ genesis_vdp_write_control(uint16_t value)
            (unsigned long)(g_dbg_control_samples - 1), (unsigned)value,
            (unsigned)g_vdp.command_pending, (unsigned)g_vdp.addr,
            (unsigned)g_vdp.code);
-  if (!g_vdp.command_pending && (value & 0xc000) == 0x8000)
+  if (!g_vdp.command_pending)
     {
-      uint8_t reg = (value >> 8) & 0x1f;
-
-      if (reg < 24)
+      /* The first word takes effect even if the next access is data.
+       * Auto-increment changes the live address, not the upper latch.
+       */
+      g_vdp.addr = g_vdp.address_latch | (value & 0x3fff);
+      g_vdp.code = (g_vdp.code & 0x3c) | (value >> 14);
+      if ((value & 0xc000) == 0x8000)
         {
-          g_vdp.reg[reg] = value & 0xff;
-          g_vdp.register_writes++;
+          uint8_t reg = (value >> 8) & 0x1f;
+          if (reg < 24)
+            {
+              g_vdp.reg[reg] = value & 0xff;
+              g_vdp.register_writes++;
+            }
+          return;
         }
 
+      g_vdp.command_pending = true;
       return;
     }
 
-  if (!g_vdp.command_pending)
-    {
-      g_vdp.command = value;
-      g_vdp.command_pending = true;
-    }
-  else
-    {
-      g_vdp.addr = (g_vdp.command & 0x3fff) | ((value & 0x0003) << 14);
-
-      g_vdp.code = ((g_vdp.command >> 14) & 0x03) | ((value >> 2) & 0x3c);
-
-      g_vdp.command_pending = false;
-      if ((g_vdp.code & 0x20) && (g_vdp.reg[1] & 0x10))
-        dma_start();
-    }
+  g_vdp.command_pending = false;
+  g_vdp.address_latch = (value & 3u) << 14;
+  g_vdp.addr = g_vdp.address_latch | (g_vdp.addr & 0x3fff);
+  g_vdp.code = (g_vdp.code & 3u) | ((value >> 2) & 0x3c);
+  if ((g_vdp.code & 0x20) && (g_vdp.reg[1] & 0x10))
+    dma_start();
 }
 
 void

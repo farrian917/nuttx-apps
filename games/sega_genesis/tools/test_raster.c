@@ -76,8 +76,33 @@ static void check_display(void)
          sizeof(raster));
 }
 
+/** @brief Data accesses can follow just the first word of a command. */
+static void check_short_commands(void)
+{
+  genesis_vdp_reset(&raster);
+  const struct genesis_vdp_s *v = genesis_vdp_state();
+  genesis_vdp_write_control(0x8104);
+  genesis_vdp_write_control(0x7ffe);
+  genesis_vdp_write_control(3);
+  genesis_vdp_write_data(0x1234); /* Auto-increment wraps the address. */
+  genesis_vdp_write_control(0xc004);
+  genesis_vdp_write_data(0x0e42);
+  assert(v->cram[2] == 0x0e42 && !v->command_pending);
+  genesis_vdp_write_control(0x4004);
+  genesis_vdp_write_data(0x8291);
+  assert(v->cram[2] == 0x0e42);
+  assert(v->vram[0xc004] == 0x82 && v->vram[0xc005] == 0x91);
+  genesis_vdp_write_control(0x0004);
+  assert(genesis_vdp_read_data() == 0x8291);
+  genesis_vdp_write_control(0x0000);
+  genesis_vdp_write_control(0x0020);
+  genesis_vdp_write_control(0x0004);
+  assert(genesis_vdp_read_data() == 0x0e42);
+}
+
 int main(void)
 {
+  check_short_commands();
   genesis_vdp_reset(&raster);
   const struct genesis_vdp_s *v = genesis_vdp_state();
   genesis_vdp_write_control(0x8140);

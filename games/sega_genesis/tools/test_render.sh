@@ -17,6 +17,7 @@ check() {
   cc "${flags[@]}" "$@" "tools/test_$name.c" -o "$work/$name"
   "$work/$name"
 }
+check sound z80/z80.c
 check raster src/genesis_vdp.c -Wl,--wrap=ioctl
 flip() {
   check flip src/genesis_vdp.c -Wl,--wrap=ioctl -DCONFIG_STM32_DMA2D \

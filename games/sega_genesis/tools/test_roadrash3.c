@@ -170,7 +170,7 @@ __wrap_poll(struct pollfd *fd, nfds_t n, int timeout)
         "f%u pc%x pad%u dma%u unm%u changes%u image%08x ram%08x mode%02x:%02x\n",
         tick, m68k_get_reg(NULL, M68K_REG_PC), g_pad_reads, v->dma_transfers,
         g.unmapped, changes, h, signature(g.ram, 65536), v->reg[0], v->reg[1]);
-  /* Brazil: starting grid, accelerating, then after steering. */
+  /* Brazil with Z80 bus handshakes: grid, acceleration, then steering. */
   if (tick == 1000)
     {
       /* Transparent road pixels expose the asphalt backdrop, not sky. */
@@ -178,14 +178,14 @@ __wrap_poll(struct pollfd *fd, nfds_t n, int timeout)
       /* The first road row must coincide with the perspective scroll. */
       assert(v->line_vsram[79][0] != 40);
       assert(v->line_vsram[80][0] == 40 && v->line_vsram[80][1] == 40);
-      assert(h == 0xca478a85u);
+      assert(h == 0x11179af2u);
     }
   if (!stationary && tick == 1500)
-    assert(h == 0xab0ec2b2u);
+    assert(h == 0x4a1b2ebbu);
   if (tick == 2000)
     {
-      assert(h == 0xf4296378u);
-      assert(signature(g.ram, 65536) == 0xabc087e8u);
+      assert(h == 0x04d24892u);
+      assert(signature(g.ram, 65536) == 0x70290c26u);
     }
   key = 0;
   if (remaining && atoi(*script) == (int)tick)

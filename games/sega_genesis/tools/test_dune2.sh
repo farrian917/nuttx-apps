@@ -32,7 +32,7 @@ for mode in FAST REFERENCE; do
   extra=(-DGENESIS_FULL_CAPTURE)
   if [[ $mode == FAST ]]; then core=fast; extra=(-DGENESIS_FAST_DISPATCH); fi
   cc "${flags[@]}" "${extra[@]}" -D"$mode" "$t/test_dune2.c" \
-    src/{genesis_launch,genesis_vdp,genesis_render}.c "$work/$core.o" "$work/m68kops.o" \
+    src/{genesis_launch,genesis_vdp,genesis_render}.c z80/z80.c "$work/$core.o" "$work/m68kops.o" \
     -Wl,--gc-sections,--wrap=mkdir,--wrap=mount,--wrap=genesis_render_paced,--wrap=usleep \
     -Wl,--wrap=ioctl,--wrap=open,--wrap=clock_gettime,--wrap=read,--wrap=poll \
     -lm -o "$work/test"

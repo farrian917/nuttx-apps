@@ -29,7 +29,7 @@ for mode in reference m68kcpu; do
   extra=()
   if [[ $mode == reference ]]; then extra=(-UGENESIS_BLOCKS -UGENESIS_FAST_DISPATCH -UGENESIS_COUNT_FETCHES -DREFERENCE -DGENESIS_FULL_CAPTURE); fi
   cc "${flags[@]}" "${extra[@]}" "$t/test_roadrash3.c" \
-    src/{genesis_launch,genesis_vdp,genesis_render}.c "$work/$mode.o" "$work/m68kops.o" \
+    src/{genesis_launch,genesis_vdp,genesis_render}.c z80/z80.c "$work/$mode.o" "$work/m68kops.o" \
     -Wl,--gc-sections,--wrap=mkdir,--wrap=mount,--wrap=genesis_render_paced,--wrap=usleep \
     -Wl,--wrap=ioctl,--wrap=open,--wrap=clock_gettime,--wrap=read,--wrap=poll \
     -lm -o "$work/$mode"

@@ -5,12 +5,12 @@
  * play30() advances the CPU one scanline at a time. The VDP records visible
  * line state before raster interrupts can change it. Input is sampled at
  * the frame boundary, separately from the LCD refresh schedule. The sound
- * RAM is mapped, but the Z80 and audio output are not emulated.
+ * CPU runs silently for shared RAM communication.
  */
 
 #include <nuttx/config.h>
 #include <sys/time.h>
-/* Shared Genesis 68000 adapter. No Z80 execution or audio. */
+/* Shared Genesis 68000 adapter. No audio output. */
 #include <stdint.h>
 #include <stddef.h>
 #include <stdlib.h>
@@ -84,7 +84,7 @@ static bool pal;
 /* Musashi finishes the current instruction even when it crosses HBlank. */
 #define GENESIS_LINE_CYCLES 488u
 static unsigned scanline_offset;
-static bool sound_reset_released;
+#include "genesis_sound.h"
 /* NXDoom Xbox keyboard events or raw Xbox reports -> Genesis port 1.
  * Controller sampling happens once per emulated frame, not on every IO read.
  */
@@ -564,16 +564,10 @@ r8(uint32_t a)
         return g_pad_ctrl;
       return 0xff;
     }
-  /* Silent sound-bus approximation: the first access after releasing
-   * reset can read an idle bus. Subsequent accesses see shared RAM,
-   * including any mailbox writes made by the main CPU. */
   if ((a & 0xffc000u) == 0xa00000u)
     {
-      if (sound_reset_released)
-        {
-          sound_reset_released = false;
-          return 0xff;
-        }
+      if (!sound.active && sound.released)
+        sound_sync();
       return g.ram[RAM_SIZE + (a & 0x1fffu)];
     }
   if ((a & 0xfffffcu) == 0xc00008u)
@@ -602,12 +596,16 @@ w8(uint32_t a, unsigned v)
     }
   if (a == 0xa11200u)
     {
-      sound_reset_released = (v & 1u) != 0;
+      sound_reset((v & 1u) != 0);
+      return;
+    }
+  if (a == 0xa11100u)
+    {
+      sound.held = (v & 1u) != 0;
       return;
     }
   if ((a & 0xffc000u) == 0xa00000u)
     {
-      sound_reset_released = false;
       g.ram[RAM_SIZE + (a & 0x1fffu)] = (uint8_t)v;
       return;
     }
@@ -627,7 +625,7 @@ w8(uint32_t a, unsigned v)
       /* TODO: implement correct 8-bit VDP port semantics. */
       return;
     }
-  /* Z80 reset/bus-request and PSG are acknowledged but not emulated. */
+  /* Ignore unused bus-control byte lanes and PSG writes. */
   if ((a >= 0xa00000u && a <= 0xa0ffffu) || (a >= 0xa10000u && a <= 0xa1001fu)
       || (a >= 0xa11100u && a <= 0xa11201u))
     return;
@@ -1037,6 +1035,7 @@ play30(const char *fb)
           if (line == 0)
             capture = gate.clock.phase + gate.clock.rate >= gate.clock.guest_hz;
 #endif
+          sound_line(line);
           genesis_vdp_advance(line, capture);
           if (line < 224)
             {
@@ -1178,7 +1177,7 @@ genesis_run(const uint8_t *rom, size_t len, const char *fbdev)
   if (!rom || len < 512 || !fbdev || !genesis_active)
     return 1;
   pal = genesis_active->pal;
-  sound_reset_released = false;
+  memset(&sound, 0, sizeof(sound));
   memset(&g, 0, sizeof(g));
   genesis_rom_reset();
   g.rom = rom;

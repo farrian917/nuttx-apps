@@ -15,7 +15,10 @@
 The scanner checks the file size (512 bytes to 8 MiB, even), SEGA header
 and reset vector. Only the selected ROM is loaded in full. All images use the same interpreter and renderer. Timing comes from the
 cartridge region header, not its name or checksum. Compatibility
-varies: no Z80 execution, sound, bank switching or persistent cartridge saves.
+varies: no audio output, cartridge bank switching or persistent cartridge saves.
+The silent Z80 runs on demand for shared-RAM handshakes. Write-only drivers
+are deferred until the first RAM read, with roughly one frame of catch-up.
+Bus grants are sampled once per line; FM status is always ready.
 
 ## Build once
 

@@ -47,7 +47,7 @@ struct genesis_vdp_s
 
   uint16_t addr;
   uint8_t code;
-  uint16_t command;
+  uint16_t address_latch; /**< A15:A14 from the last second control word. */
   bool command_pending;
   uint16_t status;
   uint16_t read_buffer;
@@ -85,7 +85,8 @@ void genesis_vdp_reset(struct genesis_raster_s *raster);
 void genesis_vdp_detach(void);
 
 /**
- * @brief Accept a register write or one word of a two-word VDP command.
+ * @brief Accept a register write or a command word. The first word takes
+ *     effect immediately; a data access cancels the optional second word.
  */
 void genesis_vdp_write_control(uint16_t value);
 
