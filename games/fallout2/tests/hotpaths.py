@@ -28,6 +28,18 @@ int main(){
    if(probes>worst)worst=probes;
   }
  }
+ int slot;
+ assert(cacheFindIndexForKey(&c, 134, &slot)==2 && slot==67);
+ probes=0;
+ assert(cacheFindIndexForKey(&c, 134, &slot)==2 && slot==67);
+ printf("repeat probes=%u\n", probes);
+ if(probes!=1)return 2;
+ // A removed entry shifts positions; a shorter table invalidates the slot.
+ c.entriesLength=1023;
+ for(int i=0;i<1023;i++)c.entries.items[i]=&e[i+1];
+ assert(cacheFindIndexForKey(&c, 134, &slot)==2 && slot==66);
+ c.entriesLength=2;
+ assert(cacheFindIndexForKey(&c, 134, &slot)==3 && slot==2);
  unsigned char src[900],d[1200],ref[1200];
  for(int i=0;i<256;i++)for(int j=0;j<256;j++)intensityColorTable[i][j]=(i*3+j)%256;
  for(int i=0;i<900;i++)src[i]=(i%31<12)?0:(i*17)%256;

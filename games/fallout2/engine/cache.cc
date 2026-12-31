@@ -341,6 +341,21 @@ static int cacheFindIndexForKey(Cache* cache, int key, int* indexPtr)
         return 3;
     }
 
+    // Scroll strips repeatedly lock the same art. Keep only index hints:
+    // evictions and inserts can move entries, even between adjacent draws.
+    struct Hint {
+        int key;
+        int index;
+    };
+    static Hint hints[256];
+    unsigned hash = static_cast<unsigned>(key) * 2654435769u;
+    Hint& hint = hints[hash >> 24];
+    int index = hint.index;
+    if (hint.key == key && index < length && cache->entries[index]->key == key) {
+        *indexPtr = index;
+        return 2;
+    }
+
     int r = length - 1;
     int l = 0;
     int mid;
@@ -352,6 +367,8 @@ static int cacheFindIndexForKey(Cache* cache, int key, int* indexPtr)
         const int candidate = cache->entries[mid]->key;
         cmp = (key > candidate) - (key < candidate);
         if (cmp == 0) {
+            hint.key = key;
+            hint.index = mid;
             *indexPtr = mid;
             return 2;
         }

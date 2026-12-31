@@ -13,7 +13,7 @@ python3 - "$work" "${2:-}" <<'PY'
 import sys,pathlib
 root=pathlib.Path(sys.argv[1])
 scroll = sys.argv[2] == '--scroll'
-for n in ['main','character_selector','win32','svga'] + (['map','object'] if scroll else []):
+for n in ['main','character_selector','win32','svga'] + (['map','object','cache','art'] if scroll else []):
  p=pathlib.Path('engine')/(n+'.cc');s=p.read_text()
  if n=='main':
   s=s.replace('int mainMenuRc = mainMenuWindowHandleEvents();','int mainMenuRc=MAIN_MENU_NEW_GAME;').replace('    while (_game_user_wants_to_quit == 0) {','    extern void capture(int); int frame=0; while (_game_user_wants_to_quit == 0) { capture(frame++);')
@@ -24,6 +24,18 @@ for n in ['main','character_selector','win32','svga'] + (['map','object'] if scr
   s=s.replace('if(f==4)', 'if(f==3){extern void checkScroll();checkScroll();} if(f==4)')
  if n=='map':
   s+='\n'+pathlib.Path('tests/scroll.inc').read_text()
+ if n=='cache':
+  # Count entry-key probes in the actual lookup, not lock bookkeeping.
+  import re
+  start=s.rindex('static int cacheFindIndexForKey(')
+  end=s.index('\n}',start)
+  lookup=re.sub(r'cache->entries\[([^\]]+)\]->key', r'(++keyProbes, cache->entries[\1]->key)', s[start:end])
+  s=s[:start]+'int keyProbes;\n'+lookup+s[end:]
+ if n=='art':
+  s=s.replace('namespace fallout {','namespace fallout { int artLocks, frameReads;',1)
+  for name, counter in [('Art* artLock(', 'artLocks'), ('ArtFrame* artGetFrame(', 'frameReads')]:
+   pos=s.index('{',s.index(name))+1
+   s=s[:pos]+' ++'+counter+';'+s[pos:]
  if n=='object':
   s=s.replace('lightGetTileIntensity(', 'countedLight(')
   s=s.replace('namespace fallout {', '''namespace fallout {

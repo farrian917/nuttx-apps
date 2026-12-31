@@ -5,7 +5,8 @@
 namespace fallout {
 void checkScroll()
 {
-    extern int lightReads;
+    extern int lightReads, keyProbes, artLocks, frameReads;
+    keyProbes = artLocks = frameReads = 0;
     lightReads = 0;
     unsigned hash = 0;
     int steps = 0;
@@ -26,11 +27,12 @@ void checkScroll()
         }
     }
 
-    fprintf(stderr, "SCROLL start=%d end=%d hash=%08x steps=%d blocked=%d light=%d\n",
-        first, gCenterTile, hash, steps, blocked, lightReads);
+    fprintf(stderr, "SCROLL start=%d end=%d hash=%08x steps=%d blocked=%d light=%d probes=%d locks=%d frames=%d\n",
+        first, gCenterTile, hash, steps, blocked, lightReads, keyProbes, artLocks, frameReads);
     fflush(stderr);
     bool parity = first == 17488 && gCenterTile == 17489 && hash == 0x6beb0243;
-    bool budget = lightReads > 0 && lightReads < 10000;
+    bool budget = lightReads > 0 && lightReads < 10000
+        && artLocks > 0 && keyProbes >= artLocks && keyProbes < 3 * artLocks;
     _Exit(parity && steps == 199 && blocked == 1 && budget ? 0 : 8);
 }
 } // namespace fallout
