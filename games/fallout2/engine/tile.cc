@@ -1464,23 +1464,40 @@ void tileRenderFloorsInRect(Rect* rect, int elevation)
         minY = gSquareGridHeight - 1;
     }
 
-    lightGetAmbientIntensity();
-
     int baseSquareTile = gSquareGridWidth * minY;
+    int rowX;
+    int rowY;
+    if (squareTileToScreenXY(baseSquareTile + minX, &rowX, &rowY, elevation) != 0) {
+        return;
+    }
 
+    // Project once per dirty rectangle. In the mirrored square grid one
+    // column moves (-48,+12) pixels and one row moves (+32,+24).
     for (int y = minY; y <= maxY; y++) {
         for (int x = minX; x <= maxX; x++) {
             int squareTile = baseSquareTile + x;
+            int tileScreenX = rowX - 48 * (x - minX);
+            int tileScreenY = rowY + 12 * (x - minX);
+            // Preserve linear indexing if a boundary rectangle wraps into
+            // the next row; never read beyond the last valid square.
+            if (x >= gSquareGridWidth || y >= gSquareGridHeight) {
+                if (squareTileToScreenXY(squareTile, &tileScreenX, &tileScreenY, elevation) != 0) {
+                    return;
+                }
+            }
+            if (tileScreenX > rect->right || tileScreenY > rect->bottom) {
+                continue;
+            }
+
             int frmId = gTileSquares[elevation]->field_0[squareTile];
             if ((((frmId & 0xF000) >> 12) & 0x01) == 0) {
-                int tileScreenX;
-                int tileScreenY;
-                squareTileToScreenXY(squareTile, &tileScreenX, &tileScreenY, elevation);
                 int fid = buildFid(OBJ_TYPE_TILE, frmId & 0xFFF, 0, 0, 0);
                 tileRenderFloor(fid, tileScreenX, tileScreenY, rect);
             }
         }
         baseSquareTile += gSquareGridWidth;
+        rowX += 32;
+        rowY += 24;
     }
 }
 

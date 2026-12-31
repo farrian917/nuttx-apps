@@ -9,6 +9,8 @@ void checkScroll()
     keyProbes = artLocks = frameReads = 0;
     extern int floorSamples, floorFull, floorDraws;
     floorSamples = floorFull = floorDraws = 0;
+    extern int floorTransforms, floorFids;
+    floorTransforms = floorFids = 0;
     lightReads = 0;
     // CE_TEST_TWILIGHT=1 alternates dim and full light with a world refresh.
     bool twilight = getenv("CE_TEST_TWILIGHT") != nullptr;
@@ -36,10 +38,11 @@ void checkScroll()
 
     fprintf(stderr, "SCROLL start=%d end=%d hash=%08x steps=%d blocked=%d light=%d probes=%d locks=%d frames=%d\n",
         first, gCenterTile, hash, steps, blocked, lightReads, keyProbes, artLocks, frameReads);
-    fprintf(stderr, "FLOOR draws=%d full=%d samples=%d\n", floorDraws, floorFull, floorSamples);
+    fprintf(stderr, "FLOOR draws=%d full=%d samples=%d transforms=%d fids=%d\n", floorDraws, floorFull, floorSamples, floorTransforms, floorFids);
     fflush(stderr);
     bool parity = first == 17488 && gCenterTile == 17489 && hash == (twilight ? 0x39af1b85u : 0x6beb0243u);
     bool budget = floorFull > 0 && (!twilight || floorDraws > floorFull)
+        && floorTransforms <= 250 && floorFids >= floorDraws && floorFids < 4 * floorDraws
         && floorSamples == 10 * (floorDraws - floorFull)
         && lightReads > 0 && lightReads < 10000
         // Cull off-strip floor origins before locking; read each remaining frame once.

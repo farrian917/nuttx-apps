@@ -24,12 +24,15 @@ void combatClick(int sample)
 }
 void checkCombat(int fd)
 {
+    extern int floorTransforms, floorFids, floorDraws;
+    floorTransforms = floorFids = floorDraws = 0;
     combatPipe = fd;
     int start = gDude->tile;
     gameHandleKey(KEY_LOWERCASE_A, false);
     bool returned = !isInCombat() && start == 17488 && gDude->tile == 18496;
     fprintf(stderr, "COMBAT start=%d end=%d returned=%d polls=%d initial_ap=%d",
         start, gDude->tile, returned, polls, initialAp);
+    fprintf(stderr, " transforms=%d fids=%d draws=%d", floorTransforms, floorFids, floorDraws);
 #ifdef HAVE_STATS
     fprintf(stderr, " no_key=%u event=%u animation=%u poll_ns=%u dispatch_ns=%u present_ns=%u wait_ns=%u\n",
         gCeCombatNoKey.frames, gCeCombatEvent.frames, gCeCombatAnimation.frames,

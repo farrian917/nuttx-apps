@@ -14,7 +14,7 @@ import sys,pathlib
 root=pathlib.Path(sys.argv[1])
 scroll = sys.argv[2] == '--scroll'
 combat = sys.argv[2] == '--combat'
-for n in (['combat'] if combat else []) + ['main','character_selector','win32','svga'] + (['map','object','cache','art','tile'] if scroll else []):
+for n in (['combat','tile'] if combat else []) + ['main','character_selector','win32','svga'] + (['map','object','cache','art','tile'] if scroll else []):
  p=pathlib.Path('engine')/(n+'.cc');s=p.read_text()
  if n=='main':
   s=s.replace('int mainMenuRc = mainMenuWindowHandleEvents();','int mainMenuRc=MAIN_MENU_NEW_GAME;').replace('    while (_game_user_wants_to_quit == 0) {','    extern void capture(int); int frame=0; while (_game_user_wants_to_quit == 0) { capture(frame++);')
@@ -49,6 +49,11 @@ for n in (['combat'] if combat else []) + ['main','character_selector','win32','
    pos=s.index('{',s.index(name))+1
    s=s[:pos]+' ++'+counter+';'+s[pos:]
  if n=='tile':
+  pos=s.index('void tileRenderFloorsInRect(')
+  end=s.index('\n}',pos)
+  grid=s[pos:end].replace('squareTileToScreenXY(', '(++floorTransforms, squareTileToScreenXY)(')
+  grid=grid.replace('buildFid(', '(++floorFids, buildFid)(')
+  s=s[:pos]+'int floorTransforms, floorFids;\n'+grid+s[end:]
   start=s.rindex('static void tileRenderFloor(')
   body=s[start:].replace('lightGetTileIntensity(elev,', '(++floorSamples, lightGetTileIntensity)(elev,')
   ambient='int ambientIntensity = lightGetAmbientIntensity();'
