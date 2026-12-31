@@ -42,10 +42,6 @@ static void _object_fix_weapon_ammo(Object* obj);
 static int objectWrite(Object* obj, File* stream);
 static int _obj_offset_table_init();
 static void _obj_offset_table_exit();
-static int _obj_order_table_init();
-static int _obj_order_comp_func_even(const void* a1, const void* a2);
-static int _obj_order_comp_func_odd(const void* a1, const void* a2);
-static void _obj_order_table_exit();
 static int _obj_render_table_init();
 static void _obj_render_table_exit();
 static void _obj_light_table_init();
@@ -78,23 +74,15 @@ static int gObjectsUpdateAreaHexHeight = 0;
 // 0x519604
 static int gObjectsUpdateAreaHexSize = 0;
 
-// 0x519608
-static int* _orderTable[2] = {
-    nullptr,
-    nullptr,
+// Keep the clipping coordinates next to the tile delta in depth order.
+// Both rendering and hit testing scan the same immutable grid per parity.
+struct ObjectGridEntry {
+    int offset;
+    unsigned short row;
+    unsigned short column;
 };
 
-// 0x519610
-static int* _offsetTable[2] = {
-    nullptr,
-    nullptr,
-};
-
-// 0x519618
-static int* _offsetDivTable = nullptr;
-
-// 0x51961C
-static int* _offsetModTable = nullptr;
+static ObjectGridEntry* _offsetTable[2] = { nullptr, nullptr };
 
 // 0x519620
 static ObjectListNode** _renderTable = nullptr;
@@ -310,20 +298,16 @@ int objectsInit(unsigned char* buf, int width, int height, int pitch)
         return -1;
     }
 
-    if (_obj_order_table_init() == -1) {
+    if (_obj_render_table_init() == -1) {
         goto err;
     }
 
-    if (_obj_render_table_init() == -1) {
-        goto err_2;
-    }
-
     if (lightInit() == -1) {
-        goto err_2;
+        goto err;
     }
 
     if (textObjectsInit(buf, width, height) == -1) {
-        goto err_2;
+        goto err;
     }
 
     _obj_light_table_init();
@@ -367,13 +351,7 @@ int objectsInit(unsigned char* buf, int width, int height, int pitch)
 
     return 0;
 
-err_2:
-
-    // NOTE: Uninline.
-    _obj_order_table_exit();
-
 err:
-
     _obj_offset_table_exit();
 
     return -1;
@@ -407,9 +385,6 @@ void objectsExit()
 
         // NOTE: Uninline.
         _obj_render_table_exit();
-
-        // NOTE: Uninline.
-        _obj_order_table_exit();
 
         _obj_offset_table_exit();
     }
@@ -790,9 +765,9 @@ void _obj_render_pre_roof(Rect* rect, int elevation)
 
     int renderCount = 0;
     for (int i = 0; i < gObjectsUpdateAreaHexSize; i++) {
-        int offsetIndex = _orderTable[parity][i];
-        if (updateAreaHexHeight > _offsetDivTable[offsetIndex] && updateAreaHexWidth > _offsetModTable[offsetIndex]) {
-            int tile = upperLeftTile + _offsetTable[parity][offsetIndex];
+        const ObjectGridEntry& entry = _offsetTable[parity][i];
+        if (entry.row < updateAreaHexHeight && entry.column < updateAreaHexWidth) {
+            int tile = upperLeftTile + entry.offset;
             ObjectListNode* objectListNode = hexGridTileIsValid(tile)
                 ? gObjectListHeadByTile[tile]
                 : nullptr;
@@ -2998,9 +2973,9 @@ int _obj_create_intersect_list(int x, int y, int elevation, int objectType, Obje
 
     int parity = gCenterTile & 1;
     for (int index = 0; index < gObjectsUpdateAreaHexSize; index++) {
-        int offsetIndex = _orderTable[parity][index];
-        if (_offsetDivTable[offsetIndex] < 30 && _offsetModTable[offsetIndex] < 20) {
-            int tile = _offsetTable[parity][offsetIndex] + upperLeftTile;
+        const ObjectGridEntry& entry = _offsetTable[parity][index];
+        if (entry.row < 30 && entry.column < 20) {
+            int tile = upperLeftTile + entry.offset;
             ObjectListNode* objectListNode = hexGridTileIsValid(tile)
                 ? gObjectListHeadByTile[tile]
                 : nullptr;
@@ -3228,9 +3203,18 @@ void _obj_preload_art_cache(int flags)
 }
 
 // 0x48CB88
+static int compareGridEntries(const void* lhs, const void* rhs)
+{
+    const ObjectGridEntry* a = static_cast<const ObjectGridEntry*>(lhs);
+    const ObjectGridEntry* b = static_cast<const ObjectGridEntry*>(rhs);
+    return a->offset - b->offset;
+}
+
 static int _obj_offset_table_init()
 {
-    int i;
+    if (gObjectsUpdateAreaHexWidth > 65536 || gObjectsUpdateAreaHexHeight > 65536) {
+        return -1;
+    }
 
     if (_offsetTable[0] != nullptr) {
         return -1;
@@ -3240,12 +3224,12 @@ static int _obj_offset_table_init()
         return -1;
     }
 
-    _offsetTable[0] = (int*)internal_malloc(sizeof(int) * gObjectsUpdateAreaHexSize);
+    _offsetTable[0] = (ObjectGridEntry*)internal_malloc(sizeof(ObjectGridEntry) * gObjectsUpdateAreaHexSize);
     if (_offsetTable[0] == nullptr) {
         goto err;
     }
 
-    _offsetTable[1] = (int*)internal_malloc(sizeof(int) * gObjectsUpdateAreaHexSize);
+    _offsetTable[1] = (ObjectGridEntry*)internal_malloc(sizeof(ObjectGridEntry) * gObjectsUpdateAreaHexSize);
     if (_offsetTable[1] == nullptr) {
         goto err;
     }
@@ -3253,7 +3237,7 @@ static int _obj_offset_table_init()
     for (int parity = 0; parity < 2; parity++) {
         int originTile = tileFromScreenXY(gObjectsUpdateAreaPixelBounds.left, gObjectsUpdateAreaPixelBounds.top, 0);
         if (originTile != -1) {
-            int* offsets = _offsetTable[gCenterTile & 1];
+            ObjectGridEntry* offsets = _offsetTable[gCenterTile & 1];
             int originTileX;
             int originTileY;
             tileToScreenXY(originTile, &originTileX, &originTileY, 0);
@@ -3274,13 +3258,18 @@ static int _obj_offset_table_init()
                     }
 
                     tileX += 32;
-                    *offsets++ = tile - originTile;
+                    offsets->offset = tile - originTile;
+                    offsets->row = static_cast<unsigned short>(y);
+                    offsets->column = static_cast<unsigned short>(x);
+                    ++offsets;
                 }
 
                 tileX = parityShift + originTileX;
                 originTileY += 12;
                 parityShift = -parityShift;
             }
+        } else {
+            goto err;
         }
 
         if (tileSetCenter(gCenterTile + 1, TILE_SET_CENTER_FLAG_IGNORE_SCROLL_RESTRICTIONS) == -1) {
@@ -3288,22 +3277,8 @@ static int _obj_offset_table_init()
         }
     }
 
-    _offsetDivTable = (int*)internal_malloc(sizeof(int) * gObjectsUpdateAreaHexSize);
-    if (_offsetDivTable == nullptr) {
-        goto err;
-    }
-
-    for (i = 0; i < gObjectsUpdateAreaHexSize; i++) {
-        _offsetDivTable[i] = i / gObjectsUpdateAreaHexWidth;
-    }
-
-    _offsetModTable = (int*)internal_malloc(sizeof(int) * gObjectsUpdateAreaHexSize);
-    if (_offsetModTable == nullptr) {
-        goto err;
-    }
-
-    for (i = 0; i < gObjectsUpdateAreaHexSize; i++) {
-        _offsetModTable[i] = i % gObjectsUpdateAreaHexWidth;
+    for (int parity = 0; parity < 2; ++parity) {
+        qsort(_offsetTable[parity], gObjectsUpdateAreaHexSize, sizeof(ObjectGridEntry), compareGridEntries);
     }
 
     return 0;
@@ -3317,16 +3292,6 @@ err:
 // 0x48CDA0
 static void _obj_offset_table_exit()
 {
-    if (_offsetModTable != nullptr) {
-        internal_free(_offsetModTable);
-        _offsetModTable = nullptr;
-    }
-
-    if (_offsetDivTable != nullptr) {
-        internal_free(_offsetDivTable);
-        _offsetDivTable = nullptr;
-    }
-
     if (_offsetTable[1] != nullptr) {
         internal_free(_offsetTable[1]);
         _offsetTable[1] = nullptr;
@@ -3335,73 +3300,6 @@ static void _obj_offset_table_exit()
     if (_offsetTable[0] != nullptr) {
         internal_free(_offsetTable[0]);
         _offsetTable[0] = nullptr;
-    }
-}
-
-// 0x48CE10
-static int _obj_order_table_init()
-{
-    if (_orderTable[0] != nullptr || _orderTable[1] != nullptr) {
-        return -1;
-    }
-
-    _orderTable[0] = (int*)internal_malloc(sizeof(int) * gObjectsUpdateAreaHexSize);
-    if (_orderTable[0] == nullptr) {
-        goto err;
-    }
-
-    _orderTable[1] = (int*)internal_malloc(sizeof(int) * gObjectsUpdateAreaHexSize);
-    if (_orderTable[1] == nullptr) {
-        goto err;
-    }
-
-    for (int index = 0; index < gObjectsUpdateAreaHexSize; index++) {
-        _orderTable[0][index] = index;
-        _orderTable[1][index] = index;
-    }
-
-    qsort(_orderTable[0], gObjectsUpdateAreaHexSize, sizeof(int), _obj_order_comp_func_even);
-    qsort(_orderTable[1], gObjectsUpdateAreaHexSize, sizeof(int), _obj_order_comp_func_odd);
-
-    return 0;
-
-err:
-
-    // NOTE: Uninline.
-    _obj_order_table_exit();
-
-    return -1;
-}
-
-// 0x48CF20
-static int _obj_order_comp_func_even(const void* a1, const void* a2)
-{
-    int v1 = *(int*)a1;
-    int v2 = *(int*)a2;
-    return _offsetTable[0][v1] - _offsetTable[0][v2];
-}
-
-// 0x48CF38
-static int _obj_order_comp_func_odd(const void* a1, const void* a2)
-{
-    int v1 = *(int*)a1;
-    int v2 = *(int*)a2;
-    return _offsetTable[1][v1] - _offsetTable[1][v2];
-}
-
-// NOTE: Inlined.
-//
-// 0x48CF50
-static void _obj_order_table_exit()
-{
-    if (_orderTable[1] != nullptr) {
-        internal_free(_orderTable[1]);
-        _orderTable[1] = nullptr;
-    }
-
-    if (_orderTable[0] != nullptr) {
-        internal_free(_orderTable[0]);
-        _orderTable[0] = nullptr;
     }
 }
 
