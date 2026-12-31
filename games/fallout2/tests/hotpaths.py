@@ -9,6 +9,10 @@ def body(name,signature):
 # Count strided accesses separately from the compact full-light column.
 rebuild = 'static void rebuildFullLight()'
 setup = body('color.cc', rebuild)
+blit = body('object.cc','void _dark_trans_buf_to_buf(')
+# Count per-pixel transparency tests, not word probes or emitted stores.
+assert 'if (c != 0)' in blit
+blit = blit.replace('if (c != 0)', 'if (++scalarTests, c != 0)')
 src=r"""
 #include <cassert>
 #include <cstring>
@@ -18,7 +22,7 @@ static unsigned probes;
 struct Entry {int key;};
 struct Table { Entry *items[1024]; Entry* operator[](int i){probes++; return items[i];} };
 struct Cache {int entriesLength;Table entries;};
-static unsigned strided;
+static unsigned strided, scalarTests;
 struct Shades {
  unsigned char data[256][256];
  unsigned char* operator[](int i){ ++strided; return data[i]; }
@@ -26,7 +30,7 @@ struct Shades {
 static unsigned char fullLight[256];
 static const unsigned char* gFullLight;
 """+setup+r"""
-"""+body('cache.cc','static int cacheFindIndexForKey(')+'\n'+body('object.cc','void _dark_trans_buf_to_buf(')+r"""
+"""+body('cache.cc','static int cacheFindIndexForKey(')+'\n'+blit+r"""
 int main(){
  Cache c{};Entry e[1024];unsigned worst=0;
  for(int n: {0,1,7,64,1024}){
@@ -70,6 +74,17 @@ int main(){
   printf("full-light strided reads=%u\n",strided);
   if(strided)return 3;
  }
+ memset(src,0,sizeof src);
+ memset(d,42,sizeof d);
+ scalarTests=0;
+ _dark_trans_buf_to_buf(src+1,95,8,101,d,4,1,113,65536);
+ for(auto v:d)assert(v==42);
+ printf("transparent scalar tests=%u\n",scalarTests);
+#ifdef CE_TEST_L8_WORD_SKIP
+ if(scalarTests>8*3)return 4;
+#else
+ if(scalarTests!=8*95)return 4;
+#endif
  for(int i=0;i<900;i++)src[i]=(i%31<12)?0:(i*17)%256;
  for(int w=1;w<=96;w++)for(int off=0;off<4;off++)for(int l=0;l<=128;l+=8){
   memset(d,42,sizeof d);memcpy(ref,d,sizeof d);
@@ -83,5 +98,6 @@ int main(){
 """
 with tempfile.TemporaryDirectory() as work:
     exe=work+'/check'
-    subprocess.run(['g++','-include','initializer_list','-O2','-fsanitize=undefined,address','-no-pie','-x','c++','-','-o',exe],input=src,text=True,check=True)
-    subprocess.run([exe],check=True)
+    for flags in ([], ['-DCE_TEST_L8_WORD_SKIP']):
+        subprocess.run(['g++',*flags,'-include','initializer_list','-O2','-fsanitize=undefined,address','-no-pie','-x','c++','-','-o',exe],input=src,text=True,check=True)
+        subprocess.run([exe],check=True)

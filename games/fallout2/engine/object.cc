@@ -2789,7 +2789,37 @@ void _dark_trans_buf_to_buf(unsigned char* src, int srcWidth, int srcHeight, int
     if (intensityIndex == 128 && gFullLight != nullptr) {
         const unsigned char* shades = gFullLight;
         for (int y = 0; y < srcHeight; ++y) {
-            for (int x = 0; x < srcWidth; ++x) {
+            int x = 0;
+#ifdef CE_TEST_L8_WORD_SKIP
+            // A/B candidate only until the target wins on matched sweeps.
+            // Clipped rows can start unaligned. Probe only complete groups
+            // and keep mixed groups in the original pixel order.
+            while (x < srcWidth && (reinterpret_cast<uintptr_t>(sp + x) & 3) != 0) {
+                unsigned char c = sp[x];
+                if (c != 0) {
+                    dp[x] = shades[c];
+                }
+                ++x;
+            }
+            typedef uint32_t PixelGroup __attribute__((__may_alias__));
+            // Art and window buffers are disjoint. Use the same word for
+            // shading, in native memory order, without re-reading SDRAM.
+#pragma GCC unroll 1
+            for (; x + 4 <= srcWidth; x += 4) {
+                PixelGroup pixels = *reinterpret_cast<const PixelGroup*>(sp + x);
+                if (pixels == 0) {
+                    continue;
+                }
+#pragma GCC unroll 4
+                for (int k = 0; k < 4; ++k) {
+                    unsigned char c = reinterpret_cast<const unsigned char*>(&pixels)[k];
+                    if (c != 0) {
+                        dp[x + k] = shades[c];
+                    }
+                }
+            }
+#endif
+            for (; x < srcWidth; ++x) {
                 unsigned char c = sp[x];
                 if (c != 0) {
                     dp[x] = shades[c];
