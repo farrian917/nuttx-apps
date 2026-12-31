@@ -26,6 +26,9 @@ void checkCombat(int fd)
 {
     extern int floorTransforms, floorFids, floorDraws;
     floorTransforms = floorFids = floorDraws = 0;
+    extern int gridVisits;
+    extern unsigned combatWorldHash();
+    gridVisits = 0;
     combatPipe = fd;
     int start = gDude->tile;
     gameHandleKey(KEY_LOWERCASE_A, false);
@@ -33,6 +36,7 @@ void checkCombat(int fd)
     fprintf(stderr, "COMBAT start=%d end=%d returned=%d polls=%d initial_ap=%d",
         start, gDude->tile, returned, polls, initialAp);
     fprintf(stderr, " transforms=%d fids=%d draws=%d", floorTransforms, floorFids, floorDraws);
+    fprintf(stderr, " visits=%d hash=%08x", gridVisits, combatWorldHash());
 #ifdef HAVE_STATS
     fprintf(stderr, " no_key=%u event=%u animation=%u poll_ns=%u dispatch_ns=%u present_ns=%u wait_ns=%u\n",
         gCeCombatNoKey.frames, gCeCombatEvent.frames, gCeCombatAnimation.frames,
@@ -45,6 +49,6 @@ void checkCombat(int fd)
     bool measured = false;
 #endif
     fflush(stderr);
-    _Exit(returned && measured ? 0 : 11);
+    _Exit(returned && measured && gridVisits > 0 && gridVisits < 130000 ? 0 : 11);
 }
 } // namespace fallout

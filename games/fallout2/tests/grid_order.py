@@ -65,8 +65,8 @@ int main() {
     int upperLeftTile=20000;
     int excess=0;
     for (int parity : {0,1}) {
-        for (int updateAreaHexWidth : {0,1,20,21,40,41}) {
-            for (int updateAreaHexHeight : {0,1,30,42,71,72,80,81}) {
+        for (int updateAreaHexWidth : {0,1,20,21,24,40,41}) {
+            for (int updateAreaHexHeight : {0,1,30,41,42,48,71,72,80,81}) {
                 std::vector<int> expected, actual;
                 for (int y=0; y<updateAreaHexHeight; ++y) {
                     for (int x=0; x<updateAreaHexWidth; ++x) {
@@ -84,7 +84,9 @@ code += r"""
                     assert(actual==expected);
                     bool side = updateAreaHexWidth==21 && updateAreaHexHeight>=71 && updateAreaHexHeight<=80;
                     bool horizontal = updateAreaHexWidth==40 && updateAreaHexHeight==42;
-                    if (repeat && (side || horizontal)) {
+                    bool damage = (updateAreaHexWidth==21 && updateAreaHexHeight==41)
+                        || (updateAreaHexWidth==24 && updateAreaHexHeight==48);
+                    if (repeat && (side || horizontal || damage)) {
                         assert(visits>0);
                         excess += visits - (int)expected.size();
                     }

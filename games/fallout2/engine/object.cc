@@ -91,20 +91,40 @@ static ObjectGridEntry* _offsetTable[2] = { nullptr, nullptr };
 struct ObjectStrip {
     int height;
     int count;
-    short offsets[40 * 42];
+    short* offsets;
 };
 
-static ObjectStrip objectStrips[2][2];
+// Keep the two recurring movement footprints separate from scroll strips.
+// A cursor redraw can alternate with actor damage on every animation step.
+// Each slot has a fixed width; only the side strip varies in height.
+static ObjectStrip objectStrips[2][4];
+static short scrollOffsets[2][2][40 * 42];
+static short cursorOffsets[2][21 * 41];
+static short actorOffsets[2][24 * 48];
 
 static const ObjectStrip* objectStripFor(int parity, int width, int height)
 {
-    bool side = width == 21 && height >= 71 && height <= 80;
-    if (!side && !(width == 40 && height == 42)) {
+    int slot;
+    short* offsets;
+    if (width == 21 && height == 41) {
+        slot = 2;
+        offsets = cursorOffsets[parity];
+    } else if (width == 24 && height == 48) {
+        slot = 3;
+        offsets = actorOffsets[parity];
+    } else if (width == 21 && height >= 71 && height <= 80) {
+        slot = 1;
+        offsets = scrollOffsets[parity][slot];
+    } else if (width == 40 && height == 42) {
+        slot = 0;
+        offsets = scrollOffsets[parity][slot];
+    } else {
         return nullptr;
     }
 
-    ObjectStrip& strip = objectStrips[parity][side];
+    ObjectStrip& strip = objectStrips[parity][slot];
     if (strip.height != height) {
+        strip.offsets = offsets;
         strip.height = 0;
         strip.count = 0;
         for (int i = 0; i < gObjectsUpdateAreaHexSize; ++i) {

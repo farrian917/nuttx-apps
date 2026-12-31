@@ -14,7 +14,7 @@ import sys,pathlib
 root=pathlib.Path(sys.argv[1])
 scroll = sys.argv[2] == '--scroll'
 combat = sys.argv[2] == '--combat'
-for n in (['combat','tile'] if combat else []) + ['main','character_selector','win32','svga'] + (['map','object','cache','art','tile'] if scroll else []):
+for n in (['combat','tile','object'] if combat else []) + ['main','character_selector','win32','svga'] + (['map','object','cache','art','tile'] if scroll else []):
  p=pathlib.Path('engine')/(n+'.cc');s=p.read_text()
  if n=='main':
   s=s.replace('int mainMenuRc = mainMenuWindowHandleEvents();','int mainMenuRc=MAIN_MENU_NEW_GAME;').replace('    while (_game_user_wants_to_quit == 0) {','    extern void capture(int); int frame=0; while (_game_user_wants_to_quit == 0) { capture(frame++);')
@@ -34,7 +34,28 @@ for n in (['combat','tile'] if combat else []) + ['main','character_selector','w
   s+='\n'+pathlib.Path('tests/combat.inc').read_text()
  if scroll and n=='svga':
   s=s.replace('if(f==4)', 'if(f==3){extern void checkScroll();checkScroll();} if(f==4)')
- if n=='map':
+ if combat and n=='tile':
+  # Hash once after combat, outside the measured input loop.
+  s+="""
+namespace fallout {
+unsigned combatWorldHash()
+{
+    unsigned hash = 0;
+    int pixels = gTileWindowPitch * gTileWindowHeight;
+    for (int i = 0; i < pixels; ++i) {
+        hash = hash * 31 + gTileWindowBuffer[i];
+    }
+    return hash;
+}
+}
+"""
+ if combat and n=='object':
+  # Include cache fills as well as pre-roof iteration in the visit budget.
+  s=s.replace('namespace fallout {','namespace fallout { int gridVisits;',1)
+  for start in ('static const ObjectStrip* objectStripFor(', 'void _obj_render_pre_roof('):
+   pos=s.index('{',s.index('for (int i =',s.index(start)))+1
+   s=s[:pos]+' ++gridVisits;'+s[pos:]
+ if scroll and n=='map':
   s+='\n'+pathlib.Path('tests/scroll.inc').read_text()
  if n=='cache':
   # Count entry-key probes in the actual lookup, not lock bookkeeping.
