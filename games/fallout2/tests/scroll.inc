@@ -7,12 +7,19 @@ void checkScroll()
 {
     extern int lightReads, keyProbes, artLocks, frameReads;
     keyProbes = artLocks = frameReads = 0;
+    extern int floorSamples, floorFull, floorDraws;
+    floorSamples = floorFull = floorDraws = 0;
     lightReads = 0;
+    // CE_TEST_TWILIGHT=1 alternates dim and full light with a world refresh.
+    bool twilight = getenv("CE_TEST_TWILIGHT") != nullptr;
     unsigned hash = 0;
     int steps = 0;
     int blocked = 0;
     int first = gCenterTile;
     for (int k = 0; k < 200; ++k) {
+        if (twilight && k % 25 == 0) {
+            lightSetAmbientIntensity(k % 50 == 0 ? 20000 : 65536, true);
+        }
         // Bypass pacing only in this host probe, not the tile legality checks.
         gIsoWindowScrollTimestamp = getTicks() - 40;
         int rc = mapScroll(k % 4 < 2 ? 1 : -1, 0);
@@ -29,13 +36,16 @@ void checkScroll()
 
     fprintf(stderr, "SCROLL start=%d end=%d hash=%08x steps=%d blocked=%d light=%d probes=%d locks=%d frames=%d\n",
         first, gCenterTile, hash, steps, blocked, lightReads, keyProbes, artLocks, frameReads);
+    fprintf(stderr, "FLOOR draws=%d full=%d samples=%d\n", floorDraws, floorFull, floorSamples);
     fflush(stderr);
-    bool parity = first == 17488 && gCenterTile == 17489 && hash == 0x6beb0243;
-    bool budget = lightReads > 0 && lightReads < 10000
+    bool parity = first == 17488 && gCenterTile == 17489 && hash == (twilight ? 0x39af1b85u : 0x6beb0243u);
+    bool budget = floorFull > 0 && (!twilight || floorDraws > floorFull)
+        && floorSamples == 10 * (floorDraws - floorFull)
+        && lightReads > 0 && lightReads < 10000
         // Cull off-strip floor origins before locking; read each remaining frame once.
-        && artLocks > 0 && artLocks < 65000
+        && artLocks > 0 && artLocks < (twilight ? 72000 : 65000)
         // Object bounds and pixels share the same locked frame.
-        && frameReads > 0 && frameReads < 70000
+        && frameReads > 0 && frameReads < (twilight ? 72000 : 70000)
         && keyProbes >= artLocks && keyProbes < 3 * artLocks;
     _Exit(parity && steps == 199 && blocked == 1 && budget ? 0 : 8);
 }

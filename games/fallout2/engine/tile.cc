@@ -1685,8 +1685,16 @@ static void tileRenderFloor(int fid, int x, int y, Rect* rect)
     if (tile != -1) {
         int parity = tile & 1;
         int ambientIntensity = lightGetAmbientIntensity();
+        // Tile light is capped at this level. At full ambient every vertex
+        // is identical, even for offsets outside the map. Read ambient anew
+        // on each draw so a lighting change takes effect immediately.
+        if (ambientIntensity == LIGHT_INTENSITY_MAX) {
+            _dark_trans_buf_to_buf(pixels + frameWidth * v78 + v79, v77, v76, frameWidth,
+                gTileWindowBuffer, x, y, gTileWindowPitch, ambientIntensity);
+            goto out;
+        }
+
         for (int i = 0; i < 10; i++) {
-            // NOTE: Calls `lightGetTileIntensity` twice.
             _verticies[i].intensity = std::max(lightGetTileIntensity(elev, tile + _verticies[i].offsets[parity]), ambientIntensity);
         }
 
