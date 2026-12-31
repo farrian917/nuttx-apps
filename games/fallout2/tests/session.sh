@@ -8,18 +8,30 @@ mkdir -p "$work/data/SAVEGAME"
 cp sd/*.cfg sd/*.ini "$work/"
 for n in master.dat critter.dat;do test -s "$source_dir/$n";ln -s "$source_dir/$n" "$work/$n";done
 export work
-# Optional second argument --scroll exercises the renderer instead of save/load.
+# Optional second argument --scroll exercises the renderer instead of save/load; --combat tests the player loop.
 python3 - "$work" "${2:-}" <<'PY'
 import sys,pathlib
 root=pathlib.Path(sys.argv[1])
 scroll = sys.argv[2] == '--scroll'
-for n in ['main','character_selector','win32','svga'] + (['map','object','cache','art'] if scroll else []):
+combat = sys.argv[2] == '--combat'
+for n in (['combat'] if combat else []) + ['main','character_selector','win32','svga'] + (['map','object','cache','art'] if scroll else []):
  p=pathlib.Path('engine')/(n+'.cc');s=p.read_text()
  if n=='main':
   s=s.replace('int mainMenuRc = mainMenuWindowHandleEvents();','int mainMenuRc=MAIN_MENU_NEW_GAME;').replace('    while (_game_user_wants_to_quit == 0) {','    extern void capture(int); int frame=0; while (_game_user_wants_to_quit == 0) { capture(frame++);')
  if n=='character_selector':s=s.replace('int keyCode = inputGetInput();','int keyCode = KEY_LOWERCASE_T;',1)
  if n=='win32':s+='\nint main(int argc,char** argv){return ce_native_main(argc,argv); }\n'
  if n=='svga':s+='\n'+pathlib.Path('tests/session.inc').read_text()
+ if combat and n=='svga':
+  s=s.replace('if(f==4)', 'if(f==3){extern void checkCombat(int);checkCombat(fd[1]);} if(f==4)')
+ if n=='combat':
+  # The host clock reports ns rather than H743 cycles; only enable in this TU.
+  s=s.replace('#include <nuttx/arch.h>', '\n#include <chrono>\nstatic unsigned up_perf_gettime(){return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();}')
+  s='#define CONFIG_ARCH_PERF_EVENTS 1\n'+s
+  pos=s.index('int keyCode = inputGetInput();',s.index('static int _combat_input()\n{'))
+  s=s[:pos]+s[pos:].replace('int keyCode = inputGetInput();', 'extern void combatClick(int);\n        static int samples;\n        combatClick(++samples);\n        int keyCode = inputGetInput();',1)
+  if 'gCeCombatNoKey' in s:
+   s+="\n#define HAVE_STATS 1\n"
+  s+='\n'+pathlib.Path('tests/combat.inc').read_text()
  if scroll and n=='svga':
   s=s.replace('if(f==4)', 'if(f==3){extern void checkScroll();checkScroll();} if(f==4)')
  if n=='map':
@@ -53,6 +65,10 @@ cd "$work"
 g++ *.o -pthread -lz -o ce
 ulimit -c 0
 timeout 40 ./ce </dev/null >session.log 2>&1 || { tail -c 800 session.log;exit 1; }
+if [[ ${2:-} == --combat ]]; then
+  grep -oE 'COMBAT start=.*' session.log
+  exit 0
+fi
 if [[ ${2:-} == --scroll ]]; then
   grep -oE 'SCROLL start=.*' session.log
   exit 0

@@ -1,5 +1,9 @@
 #include "combat.h"
 
+#ifdef CONFIG_ARCH_PERF_EVENTS
+#include <nuttx/arch.h>
+#endif
+
 #include <limits.h>
 #include <stdio.h>
 #include <string.h>
@@ -3117,16 +3121,64 @@ static void combatAttemptEnd()
     _caiTeamCombatExit();
 }
 
+#ifdef CONFIG_ARCH_PERF_EVENTS
+// SWD only. Compare snapshots while CYCCNT runs. Totals wrap at 2^32
+// cycles; event dispatch can include a modal, so separate it from no-key polls.
+// No-key polls still process background movement and its redraws.
+struct CeCombatStats {
+    uint32_t frames;
+    uint32_t overBudget;
+    uint32_t peak;
+    uint32_t poll;
+    uint32_t dispatch;
+    uint32_t present;
+    uint32_t wait;
+};
+static volatile CeCombatStats gCeCombatNoKey;
+static volatile CeCombatStats gCeCombatEvent;
+static volatile CeCombatStats gCeCombatAnimation;
+
+static void recordCombatFrame(volatile CeCombatStats& stats, uint32_t start,
+    uint32_t polled, uint32_t ready, uint32_t presented)
+{
+    uint32_t end = up_perf_gettime();
+    uint32_t work = presented - start;
+    stats.poll += polled - start;
+    stats.dispatch += ready - polled;
+    stats.present += presented - ready;
+    stats.wait += end - presented;
+    if (work > stats.peak) {
+        stats.peak = work;
+    }
+    if (work > 16000000u) { // 480 MHz / 30; exclude intentional pacing.
+        ++stats.overBudget;
+    }
+    ++stats.frames;
+}
+#endif
+
 // 0x4227DC
 void _combat_turn_run()
 {
     while (_combat_turn_running > 0) {
         sharedFpsLimiter.mark();
 
+#ifdef CONFIG_ARCH_PERF_EVENTS
+        uint32_t start = up_perf_gettime();
+#endif
         _process_bk();
 
+#ifdef CONFIG_ARCH_PERF_EVENTS
+        uint32_t ready = up_perf_gettime();
+#endif
         renderPresent();
+#ifdef CONFIG_ARCH_PERF_EVENTS
+        uint32_t presented = up_perf_gettime();
+#endif
         sharedFpsLimiter.throttle();
+#ifdef CONFIG_ARCH_PERF_EVENTS
+        recordCombatFrame(gCeCombatAnimation, start, ready, ready, presented);
+#endif
     }
 }
 
@@ -3154,12 +3206,22 @@ static int _combat_input()
             break;
         }
 
+#ifdef CONFIG_ARCH_PERF_EVENTS
+        uint32_t start = up_perf_gettime();
+#endif
         int keyCode = inputGetInput();
 
+#ifdef CONFIG_ARCH_PERF_EVENTS
+        uint32_t polled = up_perf_gettime();
+        bool nested = false;
+#endif
         // SFALL: CombatLoopHook.
         sfall_gl_scr_process_main();
 
         if (_action_explode_running()) {
+#ifdef CONFIG_ARCH_PERF_EVENTS
+            nested = true;
+#endif
             // NOTE: Uninline.
             _combat_turn_run();
         }
@@ -3179,8 +3241,21 @@ static int _combat_input()
             gameHandleKey(keyCode, true);
         }
 
+#ifdef CONFIG_ARCH_PERF_EVENTS
+        uint32_t ready = up_perf_gettime();
+#endif
         renderPresent();
+#ifdef CONFIG_ARCH_PERF_EVENTS
+        uint32_t presented = up_perf_gettime();
+#endif
         sharedFpsLimiter.throttle();
+#ifdef CONFIG_ARCH_PERF_EVENTS
+        // The animation loop already measured its own paced frames.
+        if (!nested) {
+            volatile CeCombatStats& stats = keyCode == -1 ? gCeCombatNoKey : gCeCombatEvent;
+            recordCombatFrame(stats, start, polled, ready, presented);
+        }
+#endif
     }
 
     int v4 = _game_user_wants_to_quit;
