@@ -32,7 +32,10 @@ void checkScroll()
     fflush(stderr);
     bool parity = first == 17488 && gCenterTile == 17489 && hash == 0x6beb0243;
     bool budget = lightReads > 0 && lightReads < 10000
-        && artLocks > 0 && keyProbes >= artLocks && keyProbes < 3 * artLocks;
+        // Cull off-strip floor origins before locking; read each remaining frame once.
+        && artLocks > 0 && artLocks < 65000
+        && frameReads > 0 && frameReads < 117000
+        && keyProbes >= artLocks && keyProbes < 3 * artLocks;
     _Exit(parity && steps == 199 && blocked == 1 && budget ? 0 : 8);
 }
 } // namespace fallout

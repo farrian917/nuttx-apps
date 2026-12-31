@@ -1601,6 +1601,12 @@ static void tileRenderFloor(int fid, int x, int y, Rect* rect)
         return;
     }
 
+    // Right and bottom rejection needs only the origin. Left and top
+    // still depend on the actual frame size, including loose overrides.
+    if (x >= gTileWindowWidth || x > rect->right || y >= gTileWindowHeight || y > rect->bottom) {
+        return;
+    }
+
     CacheEntry* cacheEntry;
     Art* art = artLock(fid, &cacheEntry);
     if (art == nullptr) {
@@ -1612,8 +1618,16 @@ static void tileRenderFloor(int fid, int x, int y, Rect* rect)
     int top = rect->top;
     int width = rect->right - rect->left + 1;
     int height = rect->bottom - rect->top + 1;
-    int frameWidth;
-    int frameHeight;
+    ArtFrame* frame = artGetFrame(art, 0, 0);
+    if (frame == nullptr) {
+        artUnlock(cacheEntry);
+        return;
+    }
+
+    // The lock keeps both the header and its trailing pixels valid until out.
+    int frameWidth = frame->width;
+    int frameHeight = frame->height;
+    unsigned char* pixels = reinterpret_cast<unsigned char*>(frame + 1);
     int tile;
     int v76;
     int v77;
@@ -1638,11 +1652,6 @@ static void tileRenderFloor(int fid, int x, int y, Rect* rect)
     if (top + height > gTileWindowHeight) {
         height = gTileWindowHeight - top;
     }
-
-    if (x >= gTileWindowWidth || x > rect->right || y >= gTileWindowHeight || y > rect->bottom) goto out;
-
-    frameWidth = artGetWidth(art, 0, 0);
-    frameHeight = artGetHeight(art, 0, 0);
 
     if (left < x) {
         v79 = 0;
@@ -1691,8 +1700,7 @@ static void tileRenderFloor(int fid, int x, int y, Rect* rect)
         }
 
         if (v23 == 9) {
-            unsigned char* buf = artGetFrameData(art, 0, 0);
-            _dark_trans_buf_to_buf(buf + frameWidth * v78 + v79, v77, v76, frameWidth, gTileWindowBuffer, x, y, gTileWindowPitch, _verticies[0].intensity);
+            _dark_trans_buf_to_buf(pixels + frameWidth * v78 + v79, v77, v76, frameWidth, gTileWindowBuffer, x, y, gTileWindowPitch, _verticies[0].intensity);
             goto out;
         }
 
@@ -1805,7 +1813,7 @@ static void tileRenderFloor(int fid, int x, int y, Rect* rect)
         }
 
         unsigned char* v66 = gTileWindowBuffer + gTileWindowPitch * y + x;
-        unsigned char* v67 = artGetFrameData(art, 0, 0) + frameWidth * v78 + v79;
+        unsigned char* v67 = pixels + frameWidth * v78 + v79;
         int* v68 = &(_intensity_map[160 + 80 * v78]) + v79;
         int v86 = frameWidth - v77;
         int v85 = gTileWindowPitch - v77;
