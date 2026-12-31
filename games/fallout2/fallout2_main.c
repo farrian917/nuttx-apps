@@ -27,23 +27,28 @@ release_ce (void)
   __atomic_clear (&busy, __ATOMIC_RELEASE);
 }
 #endif
-int
-ce_mount_card (void)
+static int
+ce_mount_volume (const char *device, const char *target)
 {
   struct statfs fs;
-  if (!statfs ("/mnt", &fs) && fs.f_type == MSDOS_SUPER_MAGIC)
+  if (!statfs (target, &fs) && fs.f_type == MSDOS_SUPER_MAGIC)
     return 0;
-  if (mkdir ("/mnt", 0755) < 0 && errno != EEXIST)
+  if (mkdir (target, 0755) < 0 && errno != EEXIST)
     return -1;
-  if (mount ("/dev/mmcsd0p0", "/mnt", "vfat", 0, NULL) < 0)
+  if (mount (device, target, "vfat", 0, NULL) < 0)
     {
       int err = errno;
-      if (!statfs ("/mnt", &fs) && fs.f_type == MSDOS_SUPER_MAGIC)
+      if (!statfs (target, &fs) && fs.f_type == MSDOS_SUPER_MAGIC)
         return 0;
       errno = err;
       return -1;
     }
   return 0;
+}
+int
+ce_mount_card (void)
+{
+  return ce_mount_volume ("/dev/mmcsd0p0", "/mnt");
 }
 int
 fallout2_main (int argc, char **argv)
@@ -62,7 +67,9 @@ fallout2_main (int argc, char **argv)
       puts ("CE already active");
       return EXIT_FAILURE;
     }
-  if (!strncmp (path, "/mnt/", 5) && ce_mount_card () < 0)
+  if ((!strncmp (path, "/mnt/", 5) && ce_mount_card () < 0)
+      || (!strncmp (path, "/emmc/", 6)
+          && ce_mount_volume ("/dev/emmc0", "/emmc") < 0))
     {
       perror ("CE mount");
       goto done;
@@ -98,6 +105,7 @@ fallout2_main (int argc, char **argv)
   deferred = true;
   ce_prepare ();
 #endif
+  printf ("CE directory: %s\n", path);
   ce_report ("archives present");
   char *args[] = { argv[0], NULL };
   result = ce_native_main (1, args);

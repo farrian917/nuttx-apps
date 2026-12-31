@@ -22,7 +22,8 @@ int
 __wrap_mount (const char *d, const char *t, const char *f, unsigned long flags,
               const void *o)
 {
-  assert (!strcmp (d, "/dev/mmcsd0p0"));
+  assert (!strcmp (d, mounts ? "/dev/emmc0" : "/dev/mmcsd0p0"));
+  assert (!strcmp (t, mounts ? "/emmc" : "/mnt"));
   mounts++;
   ready = 1;
   return 0;
@@ -60,4 +61,9 @@ main (void)
   assert (!ce_mount_card ());
   assert (!ce_mount_card ());
   assert (mounts == 1);
+  ready = 0;
+  a[1] = "/emmc/missing";
+  assert (fallout2_main (2, a) != 0);
+  assert (fallout2_main (2, a) != 0);
+  assert (mounts == 2);
 }
