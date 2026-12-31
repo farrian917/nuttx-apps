@@ -12,9 +12,10 @@ def section(a, b):
 
 
 def scan(name):
-    start = src.index('for (int ', src.index(name))
+    start = src.index('int renderCount = 0;' if 'pre_roof' in name else 'for (int ', src.index(name))
     stop = src.index('ObjectListNode* objectListNode = hexGridTileIsValid', start)
-    return src[start:stop] + 'actual.push_back(tile); } }\n'
+    body = src[start:stop].replace('i++) {', 'i++) { ++visits;')
+    return body + 'actual.push_back(tile);' + '}' * (body.count('{') - body.count('}')) + '\n'
 
 
 code = r"""
@@ -62,9 +63,10 @@ int main() {
     bytes=0;
     assert(init()==0);
     int upperLeftTile=20000;
+    int excess=0;
     for (int parity : {0,1}) {
         for (int updateAreaHexWidth : {0,1,20,21,40,41}) {
-            for (int updateAreaHexHeight : {0,1,30,42,72,81}) {
+            for (int updateAreaHexHeight : {0,1,30,42,71,72,80,81}) {
                 std::vector<int> expected, actual;
                 for (int y=0; y<updateAreaHexHeight; ++y) {
                     for (int x=0; x<updateAreaHexWidth; ++x) {
@@ -73,9 +75,23 @@ int main() {
                     }
                 }
                 std::sort(expected.begin(), expected.end());
+                for (int repeat=0; repeat<2; ++repeat) {
+                    actual.clear();
+                    int visits=0;
 """
 code += scan('void _obj_render_pre_roof(')
-code += 'assert(actual==expected); if(updateAreaHexWidth==20 && updateAreaHexHeight==30) { actual.clear();\n'
+code += r"""
+                    assert(actual==expected);
+                    bool side = updateAreaHexWidth==21 && updateAreaHexHeight>=71 && updateAreaHexHeight<=80;
+                    bool horizontal = updateAreaHexWidth==40 && updateAreaHexHeight==42;
+                    if (repeat && (side || horizontal)) {
+                        assert(visits>0);
+                        excess += visits - (int)expected.size();
+                    }
+                }
+                if (updateAreaHexWidth==20 && updateAreaHexHeight==30) {
+                    actual.clear();
+"""
 code += scan('int _obj_create_intersect_list(')
 code += r"""
                     assert(actual==expected);
@@ -84,8 +100,21 @@ code += r"""
         }
     }
     cleanup();
+    // A rebuilt grid must not reuse offsets from the first session.
+    bytes=0;
+    assert(init()==0);
+    _offsetTable[0][0] = { 40000, 0, 0 };
+    int parity=0, updateAreaHexWidth=21, updateAreaHexHeight=80, visits=0;
+    std::vector<int> actual;
+"""
+code += scan('void _obj_render_pre_roof(')
+code += r"""
+    assert(actual.front()==upperLeftTile+40000);
+    assert(visits==gObjectsUpdateAreaHexSize);
+    cleanup();
     fprintf(stderr,"Grid order OK; both parities %zu bytes\n",bytes);
-    return bytes > 16u*gObjectsUpdateAreaHexSize ? 1 : 0;
+    fprintf(stderr,"Excess strip visits: %d\n",excess);
+    return excess || bytes > 16u*gObjectsUpdateAreaHexSize ? 1 : 0;
 }
 """
 with tempfile.TemporaryDirectory() as tmp:

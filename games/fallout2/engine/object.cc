@@ -84,6 +84,44 @@ struct ObjectGridEntry {
 
 static ObjectGridEntry* _offsetTable[2] = { nullptr, nullptr };
 
+// Cache geometry only. Tile lists, elevations, lights and object positions
+// remain live. A 32-pixel side strip or 24-pixel top/bottom strip includes
+// the same 320x240 margins as a normal redraw. Keep separate entries so a
+// diagonal scroll can reuse both, even when the center changes parity.
+struct ObjectStrip {
+    int height;
+    int count;
+    short offsets[40 * 42];
+};
+
+static ObjectStrip objectStrips[2][2];
+
+static const ObjectStrip* objectStripFor(int parity, int width, int height)
+{
+    bool side = width == 21 && height >= 71 && height <= 80;
+    if (!side && !(width == 40 && height == 42)) {
+        return nullptr;
+    }
+
+    ObjectStrip& strip = objectStrips[parity][side];
+    if (strip.height != height) {
+        strip.height = 0;
+        strip.count = 0;
+        for (int i = 0; i < gObjectsUpdateAreaHexSize; ++i) {
+            const ObjectGridEntry& entry = _offsetTable[parity][i];
+            if (entry.row < height && entry.column < width) {
+                // Nonstandard maps may need the full-width grid offsets.
+                if (entry.offset < -32768 || entry.offset > 32767) {
+                    return nullptr;
+                }
+                strip.offsets[strip.count++] = static_cast<short>(entry.offset);
+            }
+        }
+        strip.height = height;
+    }
+    return &strip;
+}
+
 // 0x519620
 static ObjectListNode** _renderTable = nullptr;
 
@@ -764,46 +802,54 @@ void _obj_render_pre_roof(Rect* rect, int elevation)
     _outlineCount = 0;
 
     int renderCount = 0;
-    for (int i = 0; i < gObjectsUpdateAreaHexSize; i++) {
-        const ObjectGridEntry& entry = _offsetTable[parity][i];
-        if (entry.row < updateAreaHexHeight && entry.column < updateAreaHexWidth) {
-            int tile = upperLeftTile + entry.offset;
-            ObjectListNode* objectListNode = hexGridTileIsValid(tile)
-                ? gObjectListHeadByTile[tile]
-                : nullptr;
-
-            if (objectListNode == nullptr) {
+    const ObjectStrip* strip = objectStripFor(parity, updateAreaHexWidth, updateAreaHexHeight);
+    int count = strip != nullptr ? strip->count : gObjectsUpdateAreaHexSize;
+    for (int i = 0; i < count; i++) {
+        int tile;
+        if (strip != nullptr) {
+            tile = upperLeftTile + strip->offsets[i];
+        } else {
+            const ObjectGridEntry& entry = _offsetTable[parity][i];
+            if (entry.row >= updateAreaHexHeight || entry.column >= updateAreaHexWidth) {
                 continue;
             }
+            tile = upperLeftTile + entry.offset;
+        }
+        ObjectListNode* objectListNode = hexGridTileIsValid(tile)
+            ? gObjectListHeadByTile[tile]
+            : nullptr;
 
-            ObjectTileLight tileLight = { objectListNode, ambientIntensity };
-            while (objectListNode != nullptr) {
-                if (elevation < objectListNode->obj->elevation) {
+        if (objectListNode == nullptr) {
+            continue;
+        }
+
+        ObjectTileLight tileLight = { objectListNode, ambientIntensity };
+        while (objectListNode != nullptr) {
+            if (elevation < objectListNode->obj->elevation) {
+                break;
+            }
+
+            if (elevation == objectListNode->obj->elevation) {
+                if ((objectListNode->obj->flags & OBJECT_FLAT) == 0) {
                     break;
                 }
 
-                if (elevation == objectListNode->obj->elevation) {
-                    if ((objectListNode->obj->flags & OBJECT_FLAT) == 0) {
-                        break;
-                    }
+                if ((objectListNode->obj->flags & OBJECT_HIDDEN) == 0) {
+                    _obj_render_object(objectListNode->obj, &updatedRect, tileLight);
 
-                    if ((objectListNode->obj->flags & OBJECT_HIDDEN) == 0) {
-                        _obj_render_object(objectListNode->obj, &updatedRect, tileLight);
-
-                        if ((objectListNode->obj->outline & OUTLINE_TYPE_MASK) != 0) {
-                            if ((objectListNode->obj->outline & OUTLINE_DISABLED) == 0 && _outlineCount < 100) {
-                                _outlinedObjects[_outlineCount++] = objectListNode->obj;
-                            }
+                    if ((objectListNode->obj->outline & OUTLINE_TYPE_MASK) != 0) {
+                        if ((objectListNode->obj->outline & OUTLINE_DISABLED) == 0 && _outlineCount < 100) {
+                            _outlinedObjects[_outlineCount++] = objectListNode->obj;
                         }
                     }
                 }
-
-                objectListNode = objectListNode->next;
             }
 
-            if (objectListNode != nullptr) {
-                _renderTable[renderCount++] = objectListNode;
-            }
+            objectListNode = objectListNode->next;
+        }
+
+        if (objectListNode != nullptr) {
+            _renderTable[renderCount++] = objectListNode;
         }
     }
 
@@ -3292,6 +3338,12 @@ err:
 // 0x48CDA0
 static void _obj_offset_table_exit()
 {
+    for (auto& parity : objectStrips) {
+        for (ObjectStrip& strip : parity) {
+            strip.height = 0;
+        }
+    }
+
     if (_offsetTable[1] != nullptr) {
         internal_free(_offsetTable[1]);
         _offsetTable[1] = nullptr;
