@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# @file test_xbox.sh
+# @brief Run controller and keyboard tests against the NuttX input headers.
+
 # Run from the Genesis directory after building the Musashi sources.
 set -eu
 work=$(mktemp -d)

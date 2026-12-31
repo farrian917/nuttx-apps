@@ -36,6 +36,29 @@
  
  #include "m68kops.h"
  #include "m68kcpu.h"
+@@ -81,1 +78,4 @@
++#ifdef GENESIS_LOCAL
++GENESIS_LOCAL
++#endif
+ m68ki_cpu_core m68ki_cpu = {0};
+@@ -956,1 +956,7 @@
++#ifdef GENESIS_FAST_DISPATCH
++#include "genesis_dispatch.h"
++#endif
++#ifdef GENESIS_HOT
++GENESIS_HOT
++#endif
+ /* Execute some instructions until we use up num_cycles clock cycles */
+@@ -998,1 +1004,8 @@
+-			REG_PPC = REG_PC;
++			REG_PPC = REG_PC;
++#ifdef GENESIS_FAST_DISPATCH
++			if (genesis_dispatch_rom())
++			{
++				m68ki_exception_if_trace();
++				continue;
++			}
++#endif
 --- a/m68kcpu.h
 +++ b/m68kcpu.h
 @@ -44,6 +44,14 @@

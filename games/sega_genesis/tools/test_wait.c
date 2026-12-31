@@ -1,24 +1,76 @@
+/**
+ * @file test_wait.c
+ * @brief Test RAM polling loops and the cycle budget for polling loops.
+ */
+
 #include <assert.h>
 #include <stdio.h>
+#include <string.h>
 #include "genesis_wait.h"
-int main(void)
+
+int
+main(void)
 {
-  static unsigned char rom[0xb000];
-  static const unsigned pc[]={0xa12e,0x6120,0xa0e4};
-  const unsigned char code[][8]={{0xb2,0x79,0,255,3,176,103,248},
-    {0xb0,0x79,0,255,3,176,103,248},{0x4a,0x79,0,255,2,34,102,248}};
-  for(int i=0;i<3;i++){
-    memcpy(rom+pc[i],code[i],8);
-    assert(!t2_wait_valid(rom,pc[i]+7,i));
-    assert(t2_wait_valid(rom,sizeof rom,i));
-    for(int k=0;k<8;k++){
-      rom[pc[i]+k]^=1;assert(!t2_wait_valid(rom,sizeof rom,i));rom[pc[i]+k]^=1;
+  /* Relocate the same RAM poll. Never accelerate MMIO, odd addresses,
+   * truncated opcodes or a branch that does not return to the compare. */
+  unsigned char rom[512] = {0};
+  const unsigned char code[] = {0xb6, 0x79, 0, 0xff, 0x12, 0x34, 0x67, 0xf8};
+  for (unsigned pc = 0; pc <= sizeof rom - sizeof code; pc += 2)
+    {
+      memcpy(rom + pc, code, sizeof code);
+      assert(genesis_poll_size(rom, sizeof rom, pc) == 6);
+      assert(!genesis_poll_size(rom, pc + 7, pc));
+      rom[pc + 3] = 0xc0;
+      assert(!genesis_poll_size(rom, sizeof rom, pc));
+      rom[pc + 3] = 0xff;
+      rom[pc + 5] |= 1;
+      assert(!genesis_poll_size(rom, sizeof rom, pc));
+      rom[pc + 5] &= ~1;
+      rom[pc + 7] = 0xfc;
+      assert(!genesis_poll_size(rom, sizeof rom, pc));
     }
-  }
-  for(int n=-32;n<=512;n++)for(int first=4;first<=24;first+=2){
-    int ref=n,left=n-t2_wait_cycles(n,first,10);
-    while(ref>=first+10)ref-=first+10;
-    assert(left==ref);
-  }
+  assert(!genesis_poll_size(rom, sizeof rom, 0xffffffffu));
+  /* The caller can resolve (An), but the static API cannot. */
+  unsigned char pair[] = { 0xb6, 0x13, 0x66, 0xfc };
+  int reg;
+  assert(!genesis_poll_size(pair, sizeof pair, 0));
+  assert(genesis_decode_poll(pair, sizeof pair, 0, &reg) == 2 && reg == 3);
+  assert(!genesis_decode_poll(pair, 3, 0, &reg));
+  assert(!genesis_decode_poll(pair, sizeof pair, 1, &reg));
+  pair[1] = 0x1b; /* Postincrement. */
+  assert(!genesis_decode_poll(pair, sizeof pair, 0, &reg));
+  pair[1] = 0x23; /* Predecrement. */
+  assert(!genesis_decode_poll(pair, sizeof pair, 0, &reg));
+  /* BTST #7 reads one byte, including at odd RAM addresses. */
+  unsigned char bits[] = { 8, 0x39, 0, 7, 0, 0xff, 3, 0xb1, 0x67, 0xf6 };
+  assert(genesis_poll_size(bits, sizeof bits, 0) == 8);
+  for (size_t size = 0; size < sizeof bits; size++)
+    assert(!genesis_poll_size(bits, size, 0));
+  bits[5] = 0xc0; /* VDP. */
+  assert(!genesis_poll_size(bits, sizeof bits, 0));
+  unsigned char short_ram[] = { 8, 0x38, 0, 7, 0xe0, 7, 0x66, 0xf8 };
+  assert(genesis_poll_size(short_ram, sizeof short_ram, 0) == 6);
+  short_ram[4] = 0x7f;
+  assert(!genesis_poll_size(short_ram, sizeof short_ram, 0));
+  unsigned char indirect[] = { 8, 0x13, 0, 7, 0x67, 0xfa };
+  assert(!genesis_poll_size(indirect, sizeof indirect, 0));
+  for (unsigned op = 0; op < 256; op++)
+    {
+      indirect[1] = op;
+      unsigned len = genesis_decode_poll(indirect, sizeof indirect, 0, &reg);
+      if (op >= 0x10 && op < 0x18)
+        assert(len == 4 && reg == (int)(op & 7));
+      else
+        assert(!len); /* Includes BCHG, BCLR, BSET and updating modes. */
+      assert(!genesis_decode_poll(indirect, 5, 0, &reg));
+    }
+  for (int n = -32; n <= 512; n++)
+    for (int first = 4; first <= 24; first += 2)
+      {
+        int ref = n, left = n - genesis_wait_cycles(n, first, 10);
+        while (ref >= first + 10)
+          ref -= first + 10;
+        assert(left == ref);
+      }
   puts("PASS ROM guards and whole-pair cycle accounting");
 }

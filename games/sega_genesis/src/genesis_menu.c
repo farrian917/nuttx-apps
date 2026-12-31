@@ -1,4 +1,8 @@
 /* SPDX-License-Identifier: Apache-2.0 */
+/**
+ * @file genesis_menu.c
+ * @brief Paged LCD and serial game browser with keyboard and Xbox input.
+ */
 
 #include <nuttx/config.h>
 #include <sys/ioctl.h>
@@ -15,19 +19,20 @@
 #include "genesis_launch.h"
 
 #define ROWS 14
-#define HELP "W/S move  A/D page  Number + Enter to play  R (Xbox Y) resolution  Q quit"
+#define HELP                                                                   \
+  "W/S move  A/D page  Number + Enter to play  R (Xbox Y) resolution  Q quit"
 
 #ifdef CONFIG_GAMES_SEGA_GENESIS_INPUT_KEYBOARD
-#  define MENU_EVENTS
+#define MENU_EVENTS
 #elif defined(CONFIG_GAMES_SEGA_GENESIS_INPUT_XBOX)
-#  define MENU_XBOX
-#  include <nuttx/input/xbox-controller.h>
-#  if defined(CONFIG_INPUT_KEYBOARD) && !defined(CONFIG_INPUT_KEYBOARD_BYTESTREAM)
-#    define MENU_EVENTS
-#  endif
+#define MENU_XBOX
+#include <nuttx/input/xbox-controller.h>
+#if defined(CONFIG_INPUT_KEYBOARD) && !defined(CONFIG_INPUT_KEYBOARD_BYTESTREAM)
+#define MENU_EVENTS
+#endif
 #endif
 #ifdef MENU_EVENTS
-#  include <nuttx/input/keyboard.h>
+#include <nuttx/input/keyboard.h>
 #endif
 
 struct controller
@@ -38,14 +43,19 @@ struct controller
   unsigned held;
 };
 
-static const char *connect_input(struct controller *dev)
+/**
+ * @brief Prefer the configured device and leave the console available as
+ *     fallback.
+ */
+static const char *
+connect_input(struct controller *dev)
 {
 #ifdef MENU_XBOX
-#  ifdef MENU_EVENTS
+#ifdef MENU_EVENTS
   dev->fd = open("/dev/xboxkbda", O_RDONLY | O_NONBLOCK);
   dev->events = dev->fd >= 0;
   if (!dev->events)
-#  endif
+#endif
     dev->fd = open("/dev/xboxa", O_RDONLY | O_NONBLOCK);
   if (dev->fd >= 0)
     return "Xbox: D-pad move/page   A or Start play   B cancel";
@@ -60,29 +70,39 @@ static const char *connect_input(struct controller *dev)
   return "NSH console";
 }
 
-/* Translate to console commands. Zero means idle, -1 means unplugged. */
-
-static int controller_key(struct controller *dev)
+/**
+ * @brief Translate one controller report into a menu command.
+ *
+ * Translate to console commands. Zero means idle, -1 means unplugged.
+ * @param[in,out] dev Controller descriptor and edge detection state.
+ * @return A command character, zero when idle, or -1 on disconnect.
+ */
+static int
+controller_key(struct controller *dev)
 {
 #ifdef MENU_EVENTS
   if (dev->events)
     {
       struct keyboard_event_s e;
       ssize_t n = read(dev->fd, &e, sizeof(e));
-      if (n < 0 && (errno == EAGAIN || errno == EINTR)) return 0;
-      if (n != sizeof(e)) return -1;
+      if (n < 0 && (errno == EAGAIN || errno == EINTR))
+        return 0;
+      if (n != sizeof(e))
+        return -1;
 #ifdef MENU_XBOX
-      bool start = e.code == 27 &&
-                   (e.type == KEYBOARD_PRESS || e.type == KEYBOARD_RELEASE);
-      bool resize = e.code == KEYCODE_LSHIFT &&
-                    (e.type == KEYBOARD_SPECPRESS || e.type == KEYBOARD_SPECREL);
+      bool start = e.code == 27
+                   && (e.type == KEYBOARD_PRESS || e.type == KEYBOARD_RELEASE);
+      bool resize
+          = e.code == KEYCODE_LSHIFT
+            && (e.type == KEYBOARD_SPECPRESS || e.type == KEYBOARD_SPECREL);
 #else
-      bool start = ((e.code == '\r' || e.code == '\n') &&
-                    (e.type == KEYBOARD_PRESS || e.type == KEYBOARD_RELEASE)) ||
-                   (e.code == KEYCODE_ENTER &&
-                    (e.type == KEYBOARD_SPECPRESS || e.type == KEYBOARD_SPECREL));
-      bool resize = (e.code == 'r' || e.code == 'R') &&
-                    (e.type == KEYBOARD_PRESS || e.type == KEYBOARD_RELEASE);
+      bool start = ((e.code == '\r' || e.code == '\n')
+                    && (e.type == KEYBOARD_PRESS || e.type == KEYBOARD_RELEASE))
+                   || (e.code == KEYCODE_ENTER
+                       && (e.type == KEYBOARD_SPECPRESS
+                           || e.type == KEYBOARD_SPECREL));
+      bool resize = (e.code == 'r' || e.code == 'R')
+                    && (e.type == KEYBOARD_PRESS || e.type == KEYBOARD_RELEASE);
 #endif
       if (start && dev->suppress_start)
         {
@@ -100,18 +120,27 @@ static int controller_key(struct controller *dev)
         {
           switch (e.code)
             {
-              case KEYCODE_UP:    return 'w';
-              case KEYCODE_DOWN:  return 's';
-              case KEYCODE_LEFT:  return 'a';
-              case KEYCODE_RIGHT: return 'd';
-              case KEYCODE_ENTER: return '\n';
-              default:            return 0;
+              case KEYCODE_UP:
+                return 'w';
+              case KEYCODE_DOWN:
+                return 's';
+              case KEYCODE_LEFT:
+                return 'a';
+              case KEYCODE_RIGHT:
+                return 'd';
+              case KEYCODE_ENTER:
+                return '\n';
+              default:
+                return 0;
             }
         }
-      if (e.type != KEYBOARD_PRESS) return 0;
+      if (e.type != KEYBOARD_PRESS)
+        return 0;
 #ifdef MENU_XBOX
-      if (e.code == 27) return '\n'; /* Start */
-      if (e.code == ' ' || e.code == 8) return 'q'; /* B or Back */
+      if (e.code == 27)
+        return '\n'; /* Start */
+      if (e.code == ' ' || e.code == 8)
+        return 'q'; /* B or Back */
 #endif
       return e.code <= 127 ? (int)e.code : 0;
     }
@@ -119,27 +148,44 @@ static int controller_key(struct controller *dev)
 #ifdef MENU_XBOX
   struct xbox_controller_buttonstate_s pad;
   ssize_t n = read(dev->fd, &pad, sizeof(pad));
-  if (n < 0 && (errno == EAGAIN || errno == EINTR)) return 0;
-  if (n != sizeof(pad)) return -1;
+  if (n < 0 && (errno == EAGAIN || errno == EINTR))
+    return 0;
+  if (n != sizeof(pad))
+    return -1;
 
   unsigned held = 0;
-  if (pad.b) held |= 1;
-  if (pad.a) held |= 2;
-  if (pad.start) held |= 128;
-  if (pad.dpad_up || pad.stick_left_y < -8000) held |= 4;
-  if (pad.dpad_down || pad.stick_left_y > 8000) held |= 8;
-  if (pad.dpad_left || pad.stick_left_x < -8000) held |= 16;
-  if (pad.dpad_right || pad.stick_left_x > 8000) held |= 32;
-  if (pad.y) held |= 64;
+  if (pad.b)
+    held |= 1;
+  if (pad.a)
+    held |= 2;
+  if (pad.start)
+    held |= 128;
+  if (pad.dpad_up || pad.stick_left_y < -8000)
+    held |= 4;
+  if (pad.dpad_down || pad.stick_left_y > 8000)
+    held |= 8;
+  if (pad.dpad_left || pad.stick_left_x < -8000)
+    held |= 16;
+  if (pad.dpad_right || pad.stick_left_x > 8000)
+    held |= 32;
+  if (pad.y)
+    held |= 64;
   unsigned pressed = held & ~dev->held;
   dev->held = held;
-  if (pressed & 64) return 'r';
-  if (pressed & 1) return 'q';
-  if (pressed & (2 | 128)) return '\n';
-  if (pressed & 4) return 'w';
-  if (pressed & 8) return 's';
-  if (pressed & 16) return 'a';
-  if (pressed & 32) return 'd';
+  if (pressed & 64)
+    return 'r';
+  if (pressed & 1)
+    return 'q';
+  if (pressed & (2 | 128))
+    return '\n';
+  if (pressed & 4)
+    return 'w';
+  if (pressed & 8)
+    return 's';
+  if (pressed & 16)
+    return 'a';
+  if (pressed & 32)
+    return 'd';
 #else
   (void)dev;
 #endif
@@ -147,12 +193,12 @@ static int controller_key(struct controller *dev)
 }
 
 #if defined(CONFIG_NXFONT_MONO5X8) && defined(CONFIG_FB_CMAP)
-#  define MENU_LCD
-#  include <nuttx/video/fb.h>
-#  include <nuttx/nx/nxfonts.h>
-#  ifdef CONFIG_ARMV7M_DCACHE
-#    include <nuttx/cache.h>
-#  endif
+#define MENU_LCD
+#include <nuttx/video/fb.h>
+#include <nuttx/nx/nxfonts.h>
+#ifdef CONFIG_ARMV7M_DCACHE
+#include <nuttx/cache.h>
+#endif
 
 struct display
 {
@@ -161,24 +207,28 @@ struct display
   int fd;
 };
 
-static int lcd_open(struct display *lcd)
+/**
+ * @brief Check the physical L8 surface and install the four menu colors.
+ */
+static int
+lcd_open(struct display *lcd)
 {
-  uint8_t red[]   = {10, 238, 72, 143};
-  uint8_t green[] = {23, 249, 224, 179};
-  uint8_t blue[]  = {42, 255, 202, 217};
-  struct fb_cmap_s map = {.len = 4, .red = red, .green = green, .blue = blue};
+  uint8_t red[] = { 10, 238, 72, 143 };
+  uint8_t green[] = { 23, 249, 224, 179 };
+  uint8_t blue[] = { 42, 255, 202, 217 };
+  struct fb_cmap_s map = { .len = 4, .red = red, .green = green, .blue = blue };
   struct fb_videoinfo_s vi;
   struct fb_planeinfo_s *pi = &lcd->plane;
   int fd = open("/dev/fb0", O_RDWR);
-  if (fd < 0) return -1;
+  if (fd < 0)
+    return -1;
 
   lcd->font = nxf_getfonthandle(FONTID_MONO5X8);
-  if (!lcd->font ||
-      ioctl(fd, FBIOGET_VIDEOINFO, (unsigned long)&vi) < 0 ||
-      ioctl(fd, FBIOGET_PLANEINFO, (unsigned long)pi) < 0 ||
-      vi.xres != 1024 || vi.yres != 600 || pi->bpp != 8 || !pi->fbmem ||
-      pi->stride < 1024 || pi->fblen / pi->stride < 600 ||
-      ioctl(fd, FBIOPUT_CMAP, (unsigned long)&map) < 0)
+  if (!lcd->font || ioctl(fd, FBIOGET_VIDEOINFO, (unsigned long)&vi) < 0
+      || ioctl(fd, FBIOGET_PLANEINFO, (unsigned long)pi) < 0 || vi.xres != 1024
+      || vi.yres != 600 || pi->bpp != 8 || !pi->fbmem || pi->stride < 1024
+      || pi->fblen / pi->stride < 600
+      || ioctl(fd, FBIOPUT_CMAP, (unsigned long)&map) < 0)
     {
       close(fd);
       return -1;
@@ -191,35 +241,42 @@ static int lcd_open(struct display *lcd)
  * scanlines. Clip long filenames before writing a partial character.
  */
 
-static void text(struct display *lcd, int y, const char *str, int scale,
-                 uint8_t ink)
+static void
+text(struct display *lcd, int y, const char *str, int scale, uint8_t ink)
 {
   unsigned stride = lcd->plane.stride;
   uint8_t *line = (uint8_t *)lcd->plane.fbmem + y * stride;
   for (int x = 32; *str && x + 5 * scale <= 992; x += 5 * scale)
     {
       unsigned char c = *str++;
-      if (c == ' ') continue;
-      const struct nx_fontbitmap_s *g =
-        nxf_getbitmap(lcd->font, c >= 33 && c <= 126 ? c : '?');
-      if (!g) continue;
+      if (c == ' ')
+        continue;
+      const struct nx_fontbitmap_s *g
+          = nxf_getbitmap(lcd->font, c >= 33 && c <= 126 ? c : '?');
+      if (!g)
+        continue;
       for (int row = 0; row < 8; row++)
         for (int col = 0; col < 5; col++)
           if (g->bitmap[row] & (0x80 >> col))
             for (int dy = 0; dy < scale; dy++)
-              memset(line + (row * scale + dy) * stride + x + col * scale,
-                     ink, scale);
+              memset(line + (row * scale + dy) * stride + x + col * scale, ink,
+                     scale);
     }
 }
 
-static void draw(struct display *lcd, const char *const *names, size_t count,
-                 size_t pos, const char *number, const char *controls)
+/**
+ * @brief Redraw the current page and highlight the selected cartridge.
+ */
+static void
+draw(struct display *lcd, const char *const *names, size_t count, size_t pos,
+     const char *number, const char *controls)
 {
   char line[100];
   size_t first = pos / ROWS * ROWS;
   uint8_t *fb = lcd->plane.fbmem;
   unsigned stride = lcd->plane.stride;
-  for (int y = 0; y < 600; y++) memset(fb + y * stride, 0, 1024);
+  for (int y = 0; y < 600; y++)
+    memset(fb + y * stride, 0, 1024);
   snprintf(line, sizeof(line), "SEGA GENESIS    Page %u/%u    Game %u/%u",
            (unsigned)(first / ROWS + 1), (unsigned)((count - 1) / ROWS + 1),
            (unsigned)pos + 1, (unsigned)count);
@@ -245,9 +302,10 @@ static void draw(struct display *lcd, const char *const *names, size_t count,
 }
 #endif
 
-int genesis_menu(const char *const *names, size_t count, bool start_held)
+int
+genesis_menu(const char *const *names, size_t count, bool start_held)
 {
-  struct pollfd console = {.fd = STDIN_FILENO, .events = POLLIN};
+  struct pollfd console = { .fd = STDIN_FILENO, .events = POLLIN };
   size_t pos = 0;
   size_t shown = SIZE_MAX;
   char number[11] = "";
@@ -259,13 +317,14 @@ int genesis_menu(const char *const *names, size_t count, bool start_held)
     return -1;
 
   /* Ignore the opening hold until release, for events and raw reports. */
-  struct controller dev = {.suppress_start = start_held,
-                           .held = start_held ? 128u : 0u};
+  struct controller dev
+      = { .suppress_start = start_held, .held = start_held ? 128u : 0u };
   const char *controls = connect_input(&dev);
 #ifdef MENU_LCD
-  struct display lcd = {0};
+  struct display lcd = { 0 };
   lcd.fd = lcd_open(&lcd);
-  if (lcd.fd < 0) puts("Genesis: LCD unavailable");
+  if (lcd.fd < 0)
+    puts("Genesis: LCD unavailable");
 #endif
   puts(controls);
   puts(HELP);
@@ -277,7 +336,8 @@ int genesis_menu(const char *const *names, size_t count, bool start_held)
       if (dirty)
         {
 #ifdef MENU_LCD
-          if (lcd.fd >= 0) draw(&lcd, names, count, pos, number, controls);
+          if (lcd.fd >= 0)
+            draw(&lcd, names, count, pos, number, controls);
 #endif
           if (shown != first)
             {
@@ -316,7 +376,8 @@ int genesis_menu(const char *const *names, size_t count, bool start_held)
               break;
             }
           int rc = poll(&console, 1, dev.fd >= 0 ? 16 : -1);
-          if (!rc || (rc < 0 && errno == EINTR)) continue;
+          if (!rc || (rc < 0 && errno == EINTR))
+            continue;
           if (rc < 0 || !(console.revents & POLLIN))
             {
               console.fd = -1;
@@ -324,7 +385,8 @@ int genesis_menu(const char *const *names, size_t count, bool start_held)
             }
           unsigned char ch;
           ssize_t n = read(STDIN_FILENO, &ch, 1);
-          if (n < 0 && (errno == EAGAIN || errno == EINTR)) continue;
+          if (n < 0 && (errno == EAGAIN || errno == EINTR))
+            continue;
           if (n != 1)
             {
               console.fd = -1;
@@ -349,11 +411,13 @@ int genesis_menu(const char *const *names, size_t count, bool start_held)
 
       if (key == 8 || key == 127)
         {
-          if (digits) number[--digits] = '\0';
+          if (digits)
+            number[--digits] = '\0';
           continue;
         }
 
-      if (key == 'q' || key == 'Q' || key == 27 || key == 3) break;
+      if (key == 'q' || key == 'Q' || key == 27 || key == 3)
+        break;
       if (key == '\r' || key == '\n' || key == 'z' || key == 'Z')
         {
           if (!digits)
@@ -389,8 +453,10 @@ int genesis_menu(const char *const *names, size_t count, bool start_held)
 
   putchar('\n');
 #ifdef MENU_LCD
-  if (lcd.fd >= 0) close(lcd.fd);
+  if (lcd.fd >= 0)
+    close(lcd.fd);
 #endif
-  if (dev.fd >= 0) close(dev.fd);
+  if (dev.fd >= 0)
+    close(dev.fd);
   return result;
 }

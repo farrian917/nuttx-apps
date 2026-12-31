@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# @file test_mount.sh
+# @brief Test the SD browser against a temporary cartridge directory.
+
 set -eu
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT

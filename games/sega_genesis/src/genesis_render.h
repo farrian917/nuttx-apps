@@ -1,18 +1,47 @@
-#ifndef T2GEN_RENDER_H
-#define T2GEN_RENDER_H
+/**
+ * @file genesis_render.h
+ * @brief Framebuffer lifetime, frame presentation and profiling interfaces.
+ */
+
+#ifndef GENESIS_RENDER_H
+#define GENESIS_RENDER_H
 #include <stdint.h>
-void t2gen_scan_report(void);
-void t2gen_render_close(void);
-void t2gen_render_set_view(unsigned view);
-int t2gen_render_paced(const char *device, void (*ready)(void *), void *arg);
-int t2gen_render_snapshot(const char *device);
-int t2gen_render_benchmark(const char *device, unsigned repeats);
-#endif
 
-/* V9.6: per-stage rendering/DMA2D profiling */
-void t2gen_render_print_perf(void);
-void t2gen_render_print_window(uint64_t wall_us, uint64_t render_us);
+/**
+ * @brief Print scanout synchronization counters when enabled.
+ */
+void genesis_scan_report(void);
 
-#if defined(CONFIG_GAMES_T2GEN_V072_ROW_METADATA) || defined(CONFIG_GAMES_T2GEN_V073_DIRECT_OPAQUE)
-void t2gen_render_v072_report(unsigned long frame);
-#endif
+/**
+ * @brief Restore the original scanout page and release display resources.
+ * @note A pending LTDC reload can defer freeing the spare page.
+ */
+void genesis_render_close(void);
+
+/**
+ * @brief Select a diagnostic layer view, falling back to the composite view.
+ */
+void genesis_render_set_view(unsigned view);
+
+/**
+ * @brief Compose one frame and present it at the requested deadline.
+ * @param device NuttX framebuffer device path.
+ * @param ready Optional pacing callback used by interactive playback.
+ * @param arg Opaque context passed to the callback.
+ * @return Zero on success or a negative value on display failure.
+ */
+int genesis_render_paced(const char *device, void (*ready)(void *), void *arg);
+
+/**
+ * @brief Render the current VDP state without a pacing callback.
+ */
+int genesis_render_snapshot(const char *device);
+
+/**
+ * @brief Print accumulated rendering costs by stage.
+ *
+ * V9.6: per-stage rendering/DMA2D profiling
+ */
+void genesis_render_print_perf(void);
+
+#endif /* GENESIS_RENDER_H */

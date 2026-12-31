@@ -1,3 +1,6 @@
+# @file Makefile
+# @brief Build the launcher and generate Musashi tables in a private directory.
+
 include $(APPDIR)/Make.defs
 
 # Local to this app, including the Musashi opcode handlers.
@@ -16,15 +19,27 @@ CFLAGS += -I$(APPDIR)/games/sega_genesis/$(MUSASHI_BUILD)
 CFLAGS += -DM68K_EMULATE_010=0 -DM68K_EMULATE_EC020=0 -DM68K_EMULATE_020=0
 CFLAGS += -DM68K_EMULATE_030=0 -DM68K_EMULATE_040=0 -DM68K_EMULATE_PMMU=0
 
+ifeq ($(CONFIG_GAMES_SEGA_GENESIS_DISPATCH),y)
+CFLAGS += -DGENESIS_FAST_DISPATCH
+ifeq ($(CONFIG_GAMES_SEGA_GENESIS_BLOCKS),y)
+CFLAGS += -DGENESIS_BLOCKS
+endif
+endif
+
+ifeq ($(CONFIG_GAMES_SEGA_GENESIS_TCM),y)
+CFLAGS += -include $(APPDIR)/games/sega_genesis/src/genesis_tcm.h
+endif
+
 include $(APPDIR)/Application.mk
 
 # Generated Make.dep drops the src/ prefix here. Rebuild on menu changes.
 $(COBJS) $(MAINCOBJ): $(TOPDIR)/include/nuttx/config.h Makefile src/genesis_launch.h
-$(filter %genesis_render.c$(SUFFIX)$(OBJEXT),$(COBJS)): src/genesis_scale.h
+$(filter %genesis_render.c$(SUFFIX)$(OBJEXT),$(COBJS)): src/genesis_scale.h src/genesis_pipeline.h src/genesis_profile.h
 
-$(filter %genesis_musashi.c$(SUFFIX)$(OBJEXT),$(COBJS)): src/genesis_slice.h src/genesis_wait.h
+$(filter %genesis_musashi.c$(SUFFIX)$(OBJEXT),$(COBJS)): src/genesis_rom_bus.h src/genesis_slice.h src/genesis_wait.h src/genesis_pace.h src/genesis_profile.h
 
-# Only relocate the two large tables. Generate upstream opcode handlers as-is.
+# Only the build copy gains the optional dispatch hook. Opcode handlers stay upstream.
+$(COBJS): src/genesis_tcm.h src/genesis_vdp.h src/genesis_dispatch.h src/genesis_musashi.h
 MUSASHI_READY := $(MUSASHI_BUILD)/.ready
 MUSASHI_INPUTS := $(wildcard musashi/m68k*.c musashi/m68k*.h musashi/softfloat/*)
 

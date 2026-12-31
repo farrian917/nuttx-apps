@@ -1,3 +1,6 @@
+# @file Make.defs
+# @brief Register the shared Genesis application with the NuttX build.
+
 ifeq ($(CONFIG_GAMES_SEGA_GENESIS),y)
 CONFIGURED_APPS += $(APPDIR)/games/sega_genesis
 endif

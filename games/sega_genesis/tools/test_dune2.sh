@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# @file test_dune2.sh
+# @brief Compare the Dune II trace with and without polling acceleration.
+
 # Linux/WSL. Use a private build so tests never disturb NuttX objects.
 set -euo pipefail
 rom=$(realpath "${1:?pass the raw Europe .gen ROM}")
@@ -7,7 +10,7 @@ t=tools
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/softfloat" "$work/nuttx/video"
-touch "$work/nuttx/config.h"
+printf '#define CONFIG_GAMES_SEGA_GENESIS_FAST_RENDER 1\n' > "$work/nuttx/config.h"
 cp "$t/fb_host.h" "$work/nuttx/video/fb.h"
 cp musashi/m68k*.[ch] "$work/"
 cp musashi/softfloat/* "$work/softfloat/"
@@ -23,10 +26,14 @@ done
 # Serial events only. No injected CPU or game state.
 events=(940p 1010p 1080c 1160c 1250p 1350c 1450c 1550c 1650c 1750c 1850c 1950c 2050d 2130s 2170c)
 for ((i=2250;i<4100;i+=160)); do events+=("${i}p" "$((i+60))z" "$((i+110))x"); done
+cc "${flags[@]}" -DGENESIS_FAST_DISPATCH -DGENESIS_BLOCKS -c "$work/m68kcpu.c" -o "$work/fast.o"
 for mode in FAST REFERENCE; do
-  cc "${flags[@]}" -D"$mode" "$t/test_dune2.c" \
-    src/{genesis_launch,genesis_vdp,genesis_render}.c "$work/"{m68kcpu,m68kops}.o \
-    -Wl,--gc-sections,--wrap=mkdir,--wrap=mount,--wrap=t2gen_render_paced,--wrap=usleep \
+  core=m68kcpu
+  extra=(-DGENESIS_FULL_CAPTURE)
+  if [[ $mode == FAST ]]; then core=fast; extra=(-DGENESIS_FAST_DISPATCH); fi
+  cc "${flags[@]}" "${extra[@]}" -D"$mode" "$t/test_dune2.c" \
+    src/{genesis_launch,genesis_vdp,genesis_render}.c "$work/$core.o" "$work/m68kops.o" \
+    -Wl,--gc-sections,--wrap=mkdir,--wrap=mount,--wrap=genesis_render_paced,--wrap=usleep \
     -Wl,--wrap=ioctl,--wrap=open,--wrap=clock_gettime,--wrap=read,--wrap=poll \
     -lm -o "$work/test"
   "$work/test" "$rom" 5000 "${events[@]}" 4600d 4750s | tee "$work/$mode.log"

@@ -1,3 +1,6 @@
+# @file Kconfig
+# @brief Global launcher, viewport and controller options for NuttX.
+
 menuconfig GAMES_SEGA_GENESIS
 	bool "Sega Genesis"
 	depends on BUILD_FLAT && STM32_LTDC && STM32_DMA2D
@@ -66,5 +69,113 @@ config GAMES_SEGA_GENESIS_INPUT_XBOX
 		Fall back to the NSH console if neither device opens.
 
 endchoice
+
+menu "Runtime optimization"
+
+config GAMES_SEGA_GENESIS_PROFILE
+	bool "Cycle profiler and exit statistics"
+	depends on ARCH_HAVE_PERF_EVENTS && ARCH_CORTEXM7
+	select ARCH_PERF_EVENTS
+	default y
+	help
+		Use the NuttX DWT counter. Print guest and display rates,
+		phase costs and skipped idle cycles when returning to the menu.
+
+config GAMES_SEGA_GENESIS_LIVE_STATS
+	bool "Print cumulative statistics every five seconds"
+	depends on GAMES_SEGA_GENESIS_PROFILE
+	default n
+	help
+		Serial logging may perturb timing. Leave off for normal play.
+
+config GAMES_SEGA_GENESIS_ADAPTIVE
+	bool "Adaptive presentation (30 / 20 / 15 FPS)"
+	default y
+	help
+		Reduce display work under sustained overload. Never suppress
+		guest scanlines, interrupts or controller updates.
+
+config GAMES_SEGA_GENESIS_MIN20
+	bool "Limit presentation reduction to 20 FPS"
+	depends on GAMES_SEGA_GENESIS_ADAPTIVE
+	default n
+
+config GAMES_SEGA_GENESIS_FAST_RENDER
+	bool "Accelerate tile, sprite and LCD rendering"
+	default y
+	help
+		Cache tile row coverage and scale indices, group sprites by line,
+		and omit unchanged DMA bands on the double-buffered STM32 path.
+		The two native frame histories reuse existing SDRAM staging space.
+		Disable for comparison with the full redraw path.
+
+config GAMES_SEGA_GENESIS_PIPELINE
+	bool "Overlap LCD scaling with DMA2D"
+	depends on GAMES_SEGA_GENESIS_FAST_RENDER && STM32_DMA2D && STM32_DMA2D_L8
+	depends on ARCH_BOARD_CUSTOM_NAME = "mthCoreH743-v1"
+	default n
+	help
+		Use two 8 KiB AXI SRAM bands. Prepare the next changed band
+		while DMA2D writes the previous band to the inactive page.
+
+config GAMES_SEGA_GENESIS_TCM
+	bool "Use tightly coupled memory for hot code and state"
+	depends on ARMV7M_ITCM && ARMV7M_DTCM && !STM32_DTCMEXCLUDE
+	depends on ARCH_BOARD_CUSTOM_NAME = "mthCoreH743-v1"
+	help
+		Run dispatch and composition from ITCM. Reserve the top 16 KiB
+		of DTCM for CPU state, opcode entries and tile generation tags.
+		Requires the board's TCM startup and heap boundaries.
+
+config GAMES_SEGA_GENESIS_DISPATCH
+	bool "Cache immutable 68000 instruction dispatch"
+	default y
+	help
+		Keep 512 ROM instruction handlers and cycle costs in 6 KiB of
+		internal RAM, plus 10 KiB for raw cartridge data lines and
+		32 KiB for opcode-to-handler and cycle lookups on 32-bit targets.
+		Disable for the normal Musashi fetch path. Not for
+		bank-switched cartridges or a bus with external fault injection.
+
+config GAMES_SEGA_GENESIS_BLOCKS
+	bool "Experimental 68000 ROM block cache"
+	depends on GAMES_SEGA_GENESIS_DISPATCH
+	default n
+	help
+		Learn short sequences on repeated ROM execution. Reuse up to
+		six decoded handlers, checking PC and cycle budget at each step.
+		Uses 9728 bytes of ordinary SRAM on Cortex-M7.
+
+config GAMES_SEGA_GENESIS_IDLE
+	bool "Detect and accelerate 68000 work RAM polling loops"
+	default y
+	help
+		Skip only verified idle repetitions within a CPU slice.
+		Disable for comparison with the unaccelerated interpreter.
+
+endmenu
+
+menu "Tile cache"
+
+config GAMES_SEGA_GENESIS_CACHE_SIZE
+	int "Size (bytes)"
+	range 0 131072
+	default 131072
+	help
+		Each decoded tile occupies 64 bytes. Use a multiple of 64.
+		Zero disables caching. Tiles outside the cache are read from VRAM.
+
+config GAMES_SEGA_GENESIS_CACHE_START
+	hex "Start address (0 = heap)"
+	depends on GAMES_SEGA_GENESIS_CACHE_SIZE > 0
+	default 0x30020000 if ARCH_BOARD_CUSTOM_NAME = "mthCoreH743-v1"
+	default 0x0
+	help
+		Use zero to allocate from the heap, or give a 32-byte aligned
+		address in dedicated writable RAM outside all other allocations.
+		On mthCoreH743-v1 the fixed buffer must fit in SRAM2. The board
+		ends its D2 heap at the cache start. No linker section is used.
+
+endmenu
 
 endif # GAMES_SEGA_GENESIS
