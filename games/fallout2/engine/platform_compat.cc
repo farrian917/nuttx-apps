@@ -239,12 +239,14 @@ unsigned int compat_timeGetTime()
 #endif
 }
 
+static void resolveNativePath(char* path, bool tryExactParent);
+
 FILE* compat_fopen(const char* path, const char* mode)
 {
     char nativePath[COMPAT_MAX_PATH];
     strcpy(nativePath, path);
     compat_windows_path_to_native(nativePath);
-    compat_resolve_path(nativePath);
+    resolveNativePath(nativePath, mode[0] == 'r' && strchr(mode, '+') == nullptr);
     return fopen(nativePath, mode);
 }
 
@@ -326,6 +328,11 @@ void compat_windows_path_to_native(char* path)
 
 void compat_resolve_path(char* path)
 {
+    resolveNativePath(path, false);
+}
+
+static void resolveNativePath(char* path, bool tryExactParent)
+{
 #ifndef _WIN32
     char* pch = path;
 
@@ -334,7 +341,21 @@ void compat_resolve_path(char* path)
         dir = opendir("/");
         pch++;
     } else {
-        dir = opendir(".");
+        // A loose-file probe normally starts with the configured directory.
+        // Open it directly instead of scanning the game root for every DAT
+        // lookup. Still resolve all children and retry stale casing from '.'.
+        dir = nullptr;
+        char* sep = tryExactParent ? strchr(path, '/') : nullptr;
+        if (sep != nullptr) {
+            *sep = '\0';
+            dir = opendir(path);
+            *sep = '/';
+        }
+        if (dir != nullptr) {
+            pch = sep + 1;
+        } else {
+            dir = opendir(".");
+        }
     }
 
     while (dir != nullptr) {
