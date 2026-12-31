@@ -34,7 +34,8 @@ void checkScroll()
     bool budget = lightReads > 0 && lightReads < 10000
         // Cull off-strip floor origins before locking; read each remaining frame once.
         && artLocks > 0 && artLocks < 65000
-        && frameReads > 0 && frameReads < 117000
+        // Object bounds and pixels share the same locked frame.
+        && frameReads > 0 && frameReads < 70000
         && keyProbes >= artLocks && keyProbes < 3 * artLocks;
     _Exit(parity && steps == 199 && blocked == 1 && budget ? 0 : 8);
 }

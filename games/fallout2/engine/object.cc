@@ -4795,8 +4795,14 @@ static void _obj_render_object(Object* object, Rect* rect, ObjectTileLight& tile
         return;
     }
 
-    int frameWidth = artGetWidth(art, object->frame, object->rotation);
-    int frameHeight = artGetHeight(art, object->frame, object->rotation);
+    // The lock pins the variable-length frame through clipping and drawing.
+    ArtFrame* frame = artGetFrame(art, object->frame, object->rotation);
+    if (frame == nullptr) {
+        artUnlock(cacheEntry);
+        return;
+    }
+    int frameWidth = frame->width;
+    int frameHeight = frame->height;
 
     Rect objectRect;
     if (object->tile == -1) {
@@ -4838,7 +4844,7 @@ static void _obj_render_object(Object* object, Rect* rect, ObjectTileLight& tile
     }
     int light = tileLight.intensity;
 
-    unsigned char* src = artGetFrameData(art, object->frame, object->rotation);
+    unsigned char* src = reinterpret_cast<unsigned char*>(frame) + sizeof(*frame);
     unsigned char* src2 = src;
     int v50 = objectRect.left - object->sx;
     int v49 = objectRect.top - object->sy;
