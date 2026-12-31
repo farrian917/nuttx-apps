@@ -77,9 +77,11 @@ unsigned combatWorldHash()
   s=s[:pos]+'int floorTransforms, floorFids;\n'+grid+s[end:]
   start=s.rindex('static void tileRenderFloor(')
   body=s[start:].replace('lightGetTileIntensity(elev,', '(++floorSamples, lightGetTileIntensity)(elev,')
+  stop=body.index('\n}')
+  body=body[:stop].replace('artLock(', '(++floorLocks, artLock)(')+body[stop:]
   ambient='int ambientIntensity = lightGetAmbientIntensity();'
   body=body.replace(ambient, ambient+' ++floorDraws; floorFull += ambientIntensity == LIGHT_INTENSITY_MAX;')
-  s=s[:start]+'int floorSamples, floorFull, floorDraws;\n'+body
+  s=s[:start]+'int floorSamples, floorFull, floorDraws, floorLocks;\n'+body
  if n=='object':
   s=s.replace('lightGetTileIntensity(', 'countedLight(')
   s=s.replace('namespace fallout {', '''namespace fallout {

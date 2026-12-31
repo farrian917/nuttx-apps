@@ -24,8 +24,8 @@ void combatClick(int sample)
 }
 void checkCombat(int fd)
 {
-    extern int floorTransforms, floorFids, floorDraws;
-    floorTransforms = floorFids = floorDraws = 0;
+    extern int floorLocks, floorTransforms, floorFids, floorDraws;
+    floorLocks = floorTransforms = floorFids = floorDraws = 0;
     extern int gridVisits;
     extern unsigned combatWorldHash();
     gridVisits = 0;
@@ -35,7 +35,7 @@ void checkCombat(int fd)
     bool returned = !isInCombat() && start == 17488 && gDude->tile == 18496;
     fprintf(stderr, "COMBAT start=%d end=%d returned=%d polls=%d initial_ap=%d",
         start, gDude->tile, returned, polls, initialAp);
-    fprintf(stderr, " transforms=%d fids=%d draws=%d", floorTransforms, floorFids, floorDraws);
+    fprintf(stderr, " locks_floor=%d transforms=%d fids=%d draws=%d", floorLocks, floorTransforms, floorFids, floorDraws);
     fprintf(stderr, " visits=%d hash=%08x", gridVisits, combatWorldHash());
 #ifdef HAVE_STATS
     fprintf(stderr, " no_key=%u event=%u animation=%u poll_ns=%u dispatch_ns=%u present_ns=%u wait_ns=%u\n",
@@ -49,6 +49,6 @@ void checkCombat(int fd)
     bool measured = false;
 #endif
     fflush(stderr);
-    _Exit(returned && measured && gridVisits > 0 && gridVisits < 130000 ? 0 : 11);
+    _Exit(returned && measured && floorLocks > 0 && floorFids > 0 && floorFids <= floorTransforms && gridVisits > 0 && gridVisits < 130000 ? 0 : 11);
 }
 } // namespace fallout

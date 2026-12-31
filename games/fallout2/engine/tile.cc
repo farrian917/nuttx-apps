@@ -1437,6 +1437,10 @@ static void tileRenderRoof(int fid, int x, int y, Rect* rect, int light)
 // 0x4B2944
 void tileRenderFloorsInRect(Rect* rect, int elevation)
 {
+    if (artIsObjectTypeHidden(OBJ_TYPE_TILE) != 0) {
+        return;
+    }
+
     int minY;
     int maxX;
     int maxY;
@@ -1471,6 +1475,10 @@ void tileRenderFloorsInRect(Rect* rect, int elevation)
         return;
     }
 
+    // Floor tiles share the type, animation and rotation for this pass.
+    // Only the low 12 bits of the FID vary (see buildFidInternal).
+    const int floorFidBase = buildFid(OBJ_TYPE_TILE, 0, 0, 0, 0);
+
     // Project once per dirty rectangle. In the mirrored square grid one
     // column moves (-48,+12) pixels and one row moves (+32,+24).
     for (int y = minY; y <= maxY; y++) {
@@ -1491,7 +1499,7 @@ void tileRenderFloorsInRect(Rect* rect, int elevation)
 
             int frmId = gTileSquares[elevation]->field_0[squareTile];
             if ((((frmId & 0xF000) >> 12) & 0x01) == 0) {
-                int fid = buildFid(OBJ_TYPE_TILE, frmId & 0xFFF, 0, 0, 0);
+                int fid = floorFidBase | (frmId & 0xFFF);
                 tileRenderFloor(fid, tileScreenX, tileScreenY, rect);
             }
         }
@@ -1614,10 +1622,6 @@ static void _draw_grid(int tile, int elevation, Rect* rect)
 // 0x4B30C4
 static void tileRenderFloor(int fid, int x, int y, Rect* rect)
 {
-    if (artIsObjectTypeHidden(FID_TYPE(fid)) != 0) {
-        return;
-    }
-
     // Right and bottom rejection needs only the origin. Left and top
     // still depend on the actual frame size, including loose overrides.
     if (x >= gTileWindowWidth || x > rect->right || y >= gTileWindowHeight || y > rect->bottom) {
