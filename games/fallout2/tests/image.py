@@ -21,10 +21,14 @@ for symbol,expected in [('arm_addregion',['0x20000','0x30000000','<stm32_fmc_ini
  code=tool('objdump','-d','--disassemble='+symbol)
  for word in expected:
   assert word in code,(symbol,word);code=code.split(word,1)[1]
-# The shared renderer now reserves SRAM2 via Kconfig, not linker symbols.
+# Check both the fixed and configurable Genesis SRAM2 layouts.
 config = Path('.config').read_text().splitlines()
-assert 'CONFIG_GAMES_SEGA_GENESIS_CACHE_START=0x30020000' in config
-assert 'CONFIG_GAMES_SEGA_GENESIS_CACHE_SIZE=131072' in config
+if any(line.startswith('CONFIG_GAMES_SEGA_GENESIS_CACHE_SIZE=') for line in config):
+ assert 'CONFIG_GAMES_SEGA_GENESIS_CACHE_START=0x30020000' in config
+ assert 'CONFIG_GAMES_SEGA_GENESIS_CACHE_SIZE=131072' in config
+else:
+ assert s['_st2_tile_cache']==s['g_v038_sram2_tile_cache']==0x30020000
+ assert s['_et2_tile_cache']==0x30040000
 pos=s['g_builtins']-base;commands={}
 for i in range(128):
  ptr,prio,size,entry=struct.unpack_from('<4I',rom,pos+i*16)
