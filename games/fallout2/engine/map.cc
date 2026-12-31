@@ -1,6 +1,9 @@
 #include "map.h"
 #include "ce_copy.h"
 
+#ifdef CONFIG_ARCH_PERF_EVENTS
+#include <nuttx/arch.h>
+#endif
 #include <stdio.h>
 #include <string.h>
 
@@ -600,10 +603,30 @@ int mapGetCurrentMap()
     return gMapHeader.index;
 }
 
+#ifdef CONFIG_ARCH_PERF_EVENTS
+// SWD snapshots only; no UART traffic on the render path. Phase totals
+// wrap modulo 2^32 DWT cycles. Sample between sweeps on the 480 MHz H743.
+struct CeScrollStats {
+    uint32_t steps;
+    uint32_t blocked;
+    uint32_t throttled;
+    uint32_t overBudget;
+    uint32_t peak;
+    uint32_t setup;
+    uint32_t move;
+    uint32_t edge;
+    uint32_t refresh;
+};
+static volatile CeScrollStats gCeScroll;
+#endif
+
 // 0x4826C0
 int mapScroll(int dx, int dy)
 {
     if (getTicksSince(gIsoWindowScrollTimestamp) < 33) {
+#ifdef CONFIG_ARCH_PERF_EVENTS
+        ++gCeScroll.throttled;
+#endif
         return -2;
     }
 
@@ -613,9 +636,15 @@ int mapScroll(int dx, int dy)
     int screenDy = dy * 24;
 
     if (screenDx == 0 && screenDy == 0) {
+#ifdef CONFIG_ARCH_PERF_EVENTS
+        ++gCeScroll.blocked;
+#endif
         return -1;
     }
 
+#ifdef CONFIG_ARCH_PERF_EVENTS
+    uint32_t start = up_perf_gettime();
+#endif
     gameMouseObjectsHide();
 
     int centerScreenX;
@@ -626,10 +655,16 @@ int mapScroll(int dx, int dy)
 
     int newCenterTile = tileFromScreenXY(centerScreenX, centerScreenY, gElevation);
     if (newCenterTile == -1) {
+#ifdef CONFIG_ARCH_PERF_EVENTS
+        ++gCeScroll.blocked;
+#endif
         return -1;
     }
 
     if (tileSetCenter(newCenterTile, 0) == -1) {
+#ifdef CONFIG_ARCH_PERF_EVENTS
+        ++gCeScroll.blocked;
+#endif
         return -1;
     }
 
@@ -683,12 +718,18 @@ int mapScroll(int dx, int dy)
         step = pitch;
     }
 
+#ifdef CONFIG_ARCH_PERF_EVENTS
+    uint32_t ready = up_perf_gettime();
+#endif
     for (int y = 0; y < height; y++) {
         ce_memmove(dest, src, width);
         dest += step;
         src += step;
     }
 
+#ifdef CONFIG_ARCH_PERF_EVENTS
+    uint32_t moved = up_perf_gettime();
+#endif
     if (screenDx != 0) {
         _map_scroll_refresh(&r2);
     }
@@ -697,7 +738,26 @@ int mapScroll(int dx, int dy)
         _map_scroll_refresh(&r1);
     }
 
+#ifdef CONFIG_ARCH_PERF_EVENTS
+    uint32_t drawn = up_perf_gettime();
+#endif
     windowRefresh(gIsoWindow);
+#ifdef CONFIG_ARCH_PERF_EVENTS
+    uint32_t end = up_perf_gettime();
+    uint32_t cycles = end - start;
+    gCeScroll.setup += ready - start;
+    gCeScroll.move += moved - ready;
+    gCeScroll.edge += drawn - moved;
+    gCeScroll.refresh += end - drawn;
+    if (cycles > gCeScroll.peak) {
+        gCeScroll.peak = cycles;
+    }
+    if (cycles > 480000000u / 30u) {
+        ++gCeScroll.overBudget;
+    }
+    ++gCeScroll.steps;
+#endif
+
 
     return 0;
 }
