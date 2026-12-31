@@ -30,6 +30,13 @@
 
 namespace fallout {
 
+// A strip tests many off-screen tiles. Retain the original list head until
+// the first intersecting sprite needs its light, then reuse it for this pass.
+struct ObjectTileLight {
+    ObjectListNode* pending;
+    int intensity;
+};
+
 static int objectLoadAllInternal(File* stream);
 static void _object_fix_weapon_ammo(Object* obj);
 static int objectWrite(Object* obj, File* stream);
@@ -56,7 +63,7 @@ static int _obj_remove(ObjectListNode* a1, ObjectListNode* a2);
 static int _obj_connect_to_tile(ObjectListNode* node, int tile_index, int elev, Rect* rect);
 static int _obj_adjust_light(Object* obj, int a2, Rect* rect);
 static void objectDrawOutline(Object* object, Rect* rect);
-static void _obj_render_object(Object* object, Rect* rect, int light);
+static void _obj_render_object(Object* object, Rect* rect, ObjectTileLight& tileLight);
 static int _obj_preload_sort(const void* a1, const void* a2);
 
 // 0x5195F8
@@ -790,12 +797,11 @@ void _obj_render_pre_roof(Rect* rect, int elevation)
                 ? gObjectListHeadByTile[tile]
                 : nullptr;
 
-            int lightIntensity;
-            if (objectListNode != nullptr) {
-                // NOTE: Calls `lightGetTileIntensity` twice.
-                lightIntensity = std::max(ambientIntensity, lightGetTileIntensity(elevation, objectListNode->obj->tile));
+            if (objectListNode == nullptr) {
+                continue;
             }
 
+            ObjectTileLight tileLight = { objectListNode, ambientIntensity };
             while (objectListNode != nullptr) {
                 if (elevation < objectListNode->obj->elevation) {
                     break;
@@ -807,7 +813,7 @@ void _obj_render_pre_roof(Rect* rect, int elevation)
                     }
 
                     if ((objectListNode->obj->flags & OBJECT_HIDDEN) == 0) {
-                        _obj_render_object(objectListNode->obj, &updatedRect, lightIntensity);
+                        _obj_render_object(objectListNode->obj, &updatedRect, tileLight);
 
                         if ((objectListNode->obj->outline & OUTLINE_TYPE_MASK) != 0) {
                             if ((objectListNode->obj->outline & OUTLINE_DISABLED) == 0 && _outlineCount < 100) {
@@ -827,14 +833,8 @@ void _obj_render_pre_roof(Rect* rect, int elevation)
     }
 
     for (int i = 0; i < renderCount; i++) {
-        int lightIntensity;
-
         ObjectListNode* objectListNode = _renderTable[i];
-        if (objectListNode != nullptr) {
-            // NOTE: Calls `lightGetTileIntensity` twice.
-            lightIntensity = std::max(ambientIntensity, lightGetTileIntensity(elevation, objectListNode->obj->tile));
-        }
-
+        ObjectTileLight tileLight = { objectListNode, ambientIntensity };
         while (objectListNode != nullptr) {
             Object* object = objectListNode->obj;
             if (elevation < object->elevation) {
@@ -843,7 +843,7 @@ void _obj_render_pre_roof(Rect* rect, int elevation)
 
             if (elevation == objectListNode->obj->elevation) {
                 if ((objectListNode->obj->flags & OBJECT_HIDDEN) == 0) {
-                    _obj_render_object(object, &updatedRect, lightIntensity);
+                    _obj_render_object(object, &updatedRect, tileLight);
 
                     if ((objectListNode->obj->outline & OUTLINE_TYPE_MASK) != 0) {
                         if ((objectListNode->obj->outline & OUTLINE_DISABLED) == 0 && _outlineCount < 100) {
@@ -880,7 +880,8 @@ void _obj_render_post_roof(Rect* rect, int elevation)
     while (objectListNode != nullptr) {
         Object* object = objectListNode->obj;
         if ((object->flags & OBJECT_HIDDEN) == 0) {
-            _obj_render_object(object, &updatedRect, 0x10000);
+            ObjectTileLight fullLight = { nullptr, 0x10000 };
+            _obj_render_object(object, &updatedRect, fullLight);
         }
         objectListNode = objectListNode->next;
     }
@@ -4883,7 +4884,7 @@ static void objectDrawOutline(Object* object, Rect* rect)
 }
 
 // 0x48F1B0
-static void _obj_render_object(Object* object, Rect* rect, int light)
+static void _obj_render_object(Object* object, Rect* rect, ObjectTileLight& tileLight)
 {
     int type = FID_TYPE(object->fid);
     if (artIsObjectTypeHidden(type)) {
@@ -4931,6 +4932,13 @@ static void _obj_render_object(Object* object, Rect* rect, int light)
         artUnlock(cacheEntry);
         return;
     }
+
+    if (tileLight.pending != nullptr) {
+        int tile = tileLight.pending->obj->tile;
+        tileLight.intensity = std::max(tileLight.intensity, lightGetTileIntensity(object->elevation, tile));
+        tileLight.pending = nullptr;
+    }
+    int light = tileLight.intensity;
 
     unsigned char* src = artGetFrameData(art, object->frame, object->rotation);
     unsigned char* src2 = src;

@@ -8,16 +8,31 @@ mkdir -p "$work/data/SAVEGAME"
 cp sd/*.cfg sd/*.ini "$work/"
 for n in master.dat critter.dat;do test -s "$source_dir/$n";ln -s "$source_dir/$n" "$work/$n";done
 export work
-python3 - "$work" <<'PY'
+# Optional second argument --scroll exercises the renderer instead of save/load.
+python3 - "$work" "${2:-}" <<'PY'
 import sys,pathlib
 root=pathlib.Path(sys.argv[1])
-for n in ['main','character_selector','win32','svga']:
+scroll = sys.argv[2] == '--scroll'
+for n in ['main','character_selector','win32','svga'] + (['map','object'] if scroll else []):
  p=pathlib.Path('engine')/(n+'.cc');s=p.read_text()
  if n=='main':
   s=s.replace('int mainMenuRc = mainMenuWindowHandleEvents();','int mainMenuRc=MAIN_MENU_NEW_GAME;').replace('    while (_game_user_wants_to_quit == 0) {','    extern void capture(int); int frame=0; while (_game_user_wants_to_quit == 0) { capture(frame++);')
  if n=='character_selector':s=s.replace('int keyCode = inputGetInput();','int keyCode = KEY_LOWERCASE_T;',1)
  if n=='win32':s+='\nint main(int argc,char** argv){return ce_native_main(argc,argv); }\n'
  if n=='svga':s+='\n'+pathlib.Path('tests/session.inc').read_text()
+ if scroll and n=='svga':
+  s=s.replace('if(f==4)', 'if(f==3){extern void checkScroll();checkScroll();} if(f==4)')
+ if n=='map':
+  s+='\n'+pathlib.Path('tests/scroll.inc').read_text()
+ if n=='object':
+  s=s.replace('lightGetTileIntensity(', 'countedLight(')
+  s=s.replace('namespace fallout {', '''namespace fallout {
+int lightReads;
+static int countedLight(int elevation, int tile) {
+    ++lightReads;
+    return lightGetTileIntensity(elevation, tile);
+}
+''',1)
  (root/p.name).write_text('// Modified temporary host test only.\n'+s)
 PY
 printf '%s\n' engine/*.cc port/io.cc | xargs -P 10 -n1 bash -c 'src=$0; n=${src##*/}; if test -f "$work/$n";then src=$work/$n;fi;g++ -std=gnu++17 -O1 -fno-strict-aliasing -Iport -iquote engine -Ithird_party/fpattern/include -include stdlib.h -include string.h -include math.h -c "$src" -o "$work/$n.o"'
@@ -26,5 +41,9 @@ cd "$work"
 g++ *.o -pthread -lz -o ce
 ulimit -c 0
 timeout 40 ./ce </dev/null >session.log 2>&1 || { tail -c 800 session.log;exit 1; }
+if [[ ${2:-} == --scroll ]]; then
+  grep -oE 'SCROLL start=.*' session.log
+  exit 0
+fi
 grep -oE '(SAVE rc|MOVED tile|LOAD rc|AFTER tile).*' session.log
 test -s data/SAVEGAME/SLOT01/SAVE.DAT

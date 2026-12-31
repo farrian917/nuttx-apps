@@ -616,6 +616,13 @@ struct CeScrollStats {
     uint32_t move;
     uint32_t edge;
     uint32_t refresh;
+    // A diagonal step renders two strips. Keep the original SWD prefix.
+    uint32_t strips;
+    uint32_t clear;
+    uint32_t floors;
+    uint32_t preRoof;
+    uint32_t roofs;
+    uint32_t postRoof;
 };
 static volatile CeScrollStats gCeScroll;
 #endif
@@ -1572,6 +1579,9 @@ static void isoWindowRefreshRectGame(Rect* rect)
         return;
     }
 
+#ifdef CONFIG_ARCH_PERF_EVENTS
+    uint32_t start = up_perf_gettime();
+#endif
     // CE: Clear dirty rect to prevent most of the visual artifacts near map
     // edges.
     bufferFill(gIsoWindowBuffer + rectToUpdate.top * rectGetWidth(&gIsoWindowRect) + rectToUpdate.left,
@@ -1580,10 +1590,31 @@ static void isoWindowRefreshRectGame(Rect* rect)
         rectGetWidth(&gIsoWindowRect),
         0);
 
+#ifdef CONFIG_ARCH_PERF_EVENTS
+    uint32_t cleared = up_perf_gettime();
+#endif
     tileRenderFloorsInRect(&rectToUpdate, gElevation);
+#ifdef CONFIG_ARCH_PERF_EVENTS
+    uint32_t floored = up_perf_gettime();
+#endif
     _obj_render_pre_roof(&rectToUpdate, gElevation);
+#ifdef CONFIG_ARCH_PERF_EVENTS
+    uint32_t objects = up_perf_gettime();
+#endif
     tileRenderRoofsInRect(&rectToUpdate, gElevation);
+#ifdef CONFIG_ARCH_PERF_EVENTS
+    uint32_t roofed = up_perf_gettime();
+#endif
     _obj_render_post_roof(&rectToUpdate, gElevation);
+#ifdef CONFIG_ARCH_PERF_EVENTS
+    uint32_t end = up_perf_gettime();
+    gCeScroll.clear += cleared - start;
+    gCeScroll.floors += floored - cleared;
+    gCeScroll.preRoof += objects - floored;
+    gCeScroll.roofs += roofed - objects;
+    gCeScroll.postRoof += end - roofed;
+    ++gCeScroll.strips;
+#endif
 }
 
 // 0x483F44
